@@ -622,6 +622,76 @@ suite('SANY Output Parser Test Suite', () => {
         assert.strictEqual(getDivergenceType(sanyData).get(ROOT_NAME), 'tla');
     });
 
+    // The following tests cover the ranged format introduced in tlaplus/tlaplus#1215
+    // where each warning is rendered as:
+    //   line N, col C to line N, col C of module X
+    //
+    //   <message>
+    // instead of the "In module X" rangeless form.
+
+    test('Captures divergence warning with range in PR1215 syntax-parsing format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            'Labels added.',
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 5, col 3 to line 5, col 40 of module ${ROOT_NAME}`,
+            '',
+            `The PlusCal algorithm in module ${ROOT_NAME} has changed since its last translation.`,
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        assertOutput(
+            stdout,
+            expectDiag(ROOT_PATH, [
+                diagWarning(
+                    range(4, 2, 4, 40),
+                    `The PlusCal algorithm in module ${ROOT_NAME} has changed since its last translation.`
+                )
+            ]));
+    });
+
+    test('getDivergenceType returns pcal in PR1215 ranged syntax-parsing format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            'Labels added.',
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `The PlusCal algorithm in module ${ROOT_NAME} has changed since its last translation.`,
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        const sanyData = assertOutputAndReturnData(stdout);
+        assert.strictEqual(getDivergenceType(sanyData).get(ROOT_NAME), 'pcal');
+    });
+
+    test('getDivergenceType returns tla in PR1215 ranged syntax-parsing format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            'Labels added.',
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `The TLA+ translation in module ${ROOT_NAME} has changed since its last translation.`,
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        const sanyData = assertOutputAndReturnData(stdout);
+        assert.strictEqual(getDivergenceType(sanyData).get(ROOT_NAME), 'tla');
+    });
+
+    test('getDivergenceType returns both in PR1215 ranged syntax-parsing format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            'Labels added.',
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `Both the PlusCal algorithm and its TLA+ translation in module ${ROOT_NAME}`
+                + ' have changed since the last translation.',
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        const sanyData = assertOutputAndReturnData(stdout);
+        assert.strictEqual(getDivergenceType(sanyData).get(ROOT_NAME), 'both');
+    });
+
     test('getDivergenceType returns empty map when no warnings', () => {
         const stdout = [
             `Parsing file ${ROOT_PATH}`,
