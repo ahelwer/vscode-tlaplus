@@ -1,44 +1,60 @@
-import { TreeItem } from '@microsoft/fast-components';
 import * as React from 'react';
 import { CollectionValue, ErrorTraceItem } from '../../../model/check';
 import { CodeRangeLink } from '../common';
-import { VSCodeTreeItem } from '../tree';
-import { ErrorTraceSettings } from './errorTrace';
 import { ErrorTraceVariable } from './errorTraceVariable';
+import { VscodeTreeItem } from '@vscode-elements/react-elements';
+import { ErrorTraceSettings } from './errorTrace';
 
-interface ErrorTraceStateI {errorTraceItem: ErrorTraceItem, settings: ErrorTraceSettings, expanded: boolean}
-export const ErrorTraceState = React.memo(({errorTraceItem, settings, expanded}: ErrorTraceStateI) => {
+type TreeItemElement = HTMLElementTagNameMap['vscode-tree-item'];
+
+interface ErrorTraceStateI {
+    errorTraceItem: ErrorTraceItem;
+    settings: ErrorTraceSettings;
+    registerTreeItem: (index: number, element: TreeItemElement | null) => void;
+    stateIndex: number;
+}
+
+export const ErrorTraceState = React.memo(({
+    errorTraceItem,
+    settings,
+    registerTreeItem,
+    stateIndex
+}: ErrorTraceStateI) => {
 
     const stateId = 'state-'+errorTraceItem.num;
+    const treeItemElement = React.useRef<TreeItemElement | null>(null);
 
-    // Not using onExpandedChanged because collapseAll/expandAll would also trigger that event
-    const handleExpand = (e: React.MouseEvent) => {
-        if ((e.target as HTMLElement).id === stateId) {
-            settings.setExpandValue(errorTraceItem.num-1, (e.currentTarget as TreeItem).expanded);
+    const handleRef = React.useCallback((element: TreeItemElement | null) => {
+        treeItemElement.current = element;
+        registerTreeItem(stateIndex, element);
+    }, [registerTreeItem, stateIndex]);
+
+    React.useEffect(() => {
+        const element = treeItemElement.current;
+        if (!element) {
+            return;
         }
-    };
-    const handleExpandKey = (e: React.KeyboardEvent<HTMLElement>) => {
-        if ((e.target as HTMLElement).id === stateId && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-            settings.setExpandValue(errorTraceItem.num-1, (e.currentTarget as TreeItem).expanded);
+        if (element.dataset.initialized !== 'true') {
+            element.open = true;
+            element.dataset.initialized = 'true';
         }
-    };
+    }, []);
 
     return (
-        <VSCodeTreeItem id={stateId} expanded={expanded} onClick={handleExpand} onKeyDown={handleExpandKey}>
+        <VscodeTreeItem id={stateId} ref={handleRef}>
             <div className="error-trace-title">
                 <span> {errorTraceItem.num}: {errorTraceItem.title} </span>
                 <CodeRangeLink line=' >>' filepath={errorTraceItem.filePath} range={errorTraceItem.range}/>
             </div>
 
-            {!expanded ? <VSCodeTreeItem/> :
-                errorTraceItem.variables.items
-                    .map(
-                        (value) =>
-                            <ErrorTraceVariable
-                                key={value.id}
-                                value={value as CollectionValue}
-                                stateId={errorTraceItem.num}
-                                settings={settings}/>)}
-        </VSCodeTreeItem>
+            {errorTraceItem.variables.items
+                .map(
+                    (value) =>
+                        <ErrorTraceVariable
+                            key={value.id}
+                            value={value as CollectionValue}
+                            stateId={errorTraceItem.num}
+                            settings={settings}/>)}
+        </VscodeTreeItem>
     );
 });

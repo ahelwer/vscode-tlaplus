@@ -93,6 +93,46 @@ suite('Check Model Test Suite', () => {
         );
     });
 
+    test('Sequence diff treats head deletion as deletion only (value-based)', () => {
+        const expected = seqX(ROOT, Change.MODIFIED,
+            vX(1, Change.NOT_CHANGED, '2'),
+            vX(2, Change.NOT_CHANGED, '3')
+        );
+        expected.addDeletedItems([v(1, '1')]);
+        assertChanges(
+            seq(ROOT, v(1, '1'), v(2, '2'), v(3, '3')),
+            seq(ROOT, v(1, '2'), v(2, '3')),
+            expected
+        );
+    });
+
+    test('Sequence diff treats middle deletion as function diff when not prefix/suffix', () => {
+        const expected = seqX(ROOT, Change.MODIFIED,
+            vX(1, Change.NOT_CHANGED, '1'),
+            vX(2, Change.MODIFIED, '3'),
+            vX(3, Change.MODIFIED, '4')
+        );
+        expected.addDeletedItems([v(4, '4')]);
+        assertChanges(
+            seq(ROOT, v(1, '1'), v(2, '2'), v(3, '3'), v(4, '4')),
+            seq(ROOT, v(1, '1'), v(2, '3'), v(3, '4')),
+            expected
+        );
+    });
+
+    test('Sequence diff treats head insertion as addition only (value-based)', () => {
+        const expected = seqX(ROOT, Change.MODIFIED,
+            vX(1, Change.ADDED, '1'),
+            vX(2, Change.NOT_CHANGED, '2'),
+            vX(3, Change.NOT_CHANGED, '3')
+        );
+        assertChanges(
+            seq(ROOT, v(1, '2'), v(2, '3')),
+            seq(ROOT, v(1, '1'), v(2, '2'), v(3, '3')),
+            expected
+        );
+    });
+
     test('Handles unchanged set', () => {
         assertChanges(
             set(ROOT, v(1, 'foo'), v(2, 'bar')),
@@ -104,15 +144,17 @@ suite('Check Model Test Suite', () => {
         );
     });
 
-    test('Detects set primitive item change', () => {
+    test('Detects set element replacement as deletion + addition', () => {
+        const expected = setX(ROOT, Change.MODIFIED,
+            vX(1, Change.NOT_CHANGED, 'foo'),
+            vX(2, Change.ADDED, 'baroque'),
+            vX(3, Change.NOT_CHANGED, 'baz')
+        );
+        expected.addDeletedItems([v(2, 'bar')]);
         assertChanges(
             set(ROOT, v(1, 'foo'), v(2, 'bar'), v(3, 'baz')),
             set(ROOT, v(1, 'foo'), v(2, 'baroque'), v(3, 'baz')),
-            setX(ROOT, Change.MODIFIED,
-                vX(1, Change.NOT_CHANGED, 'foo'),
-                vX(2, Change.MODIFIED, 'baroque'),
-                vX(3, Change.NOT_CHANGED, 'baz')
-            )
+            expected
         );
     });
 
@@ -158,6 +200,11 @@ suite('Check Model Test Suite', () => {
         );
     });
 
+    test('Marks deleted values as deleted', () => {
+        const value = v(1, 'one').setDeleted();
+        assert.equal(value.changeType, Change.DELETED);
+    });
+
     test('Finds subitem by ID', () => {
         Value.switchIdsOn();
         const varOne = v(1, 'one');
@@ -184,6 +231,21 @@ suite('Check Model Test Suite', () => {
                 v(2, 'two')));
         const found = root.findItem(varOne.id);
         assert.equal(typeof found, 'undefined');
+    });
+
+    test('Finds deleted items from deletedItems list', () => {
+        Value.switchIdsOn();
+        const seqValue = seq('foo', v(1, 'one'));
+        seqValue.addDeletedItems([v(2, 'two')]);
+        const root = struct(ROOT,
+            v('bar', 'BAR'),
+            seqValue);
+        const deleted = seqValue.deletedItems ? seqValue.deletedItems[0] : undefined;
+        assert.ok(deleted);
+        const found = root.findItem(deleted!.id);
+        assert.ok(found);
+        assert.equal(found?.id, deleted!.id);
+        assert.equal(found?.changeType, Change.DELETED);
     });
 });
 

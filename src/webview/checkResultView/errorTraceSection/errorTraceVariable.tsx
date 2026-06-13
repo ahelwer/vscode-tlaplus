@@ -1,16 +1,12 @@
-import { TreeItem } from '@microsoft/fast-components';
 import * as React from 'react';
 import { CollectionValue } from '../../../model/check';
-import { VSCodeTreeItem } from '../tree';
 import { vscode } from '../vscode';
 import { ErrorTraceSettings } from './errorTrace';
 import Ansi from '@cocalc/ansi-to-react';
+import { VscodeTreeItem } from '@vscode-elements/react-elements';
 
-interface ErrorTraceVariableI {value: CollectionValue, stateId: number, settings: ErrorTraceSettings}
-export const ErrorTraceVariable = React.memo(({value, stateId, settings}: ErrorTraceVariableI) => {
-
-    const [expanded, setExpanded] = React.useState(false);
-    const handleExpanded = (e) => setExpanded((e.currentTarget as TreeItem).expanded);
+interface ErrorTraceVariableI { value: CollectionValue, stateId: number, settings: ErrorTraceSettings }
+export const ErrorTraceVariable = React.memo(({ value, stateId, settings }: ErrorTraceVariableI) => {
 
     if (stateId !== 1 && settings.hideModified && value.changeType === 'N') {
         return (null);
@@ -20,17 +16,49 @@ export const ErrorTraceVariable = React.memo(({value, stateId, settings}: ErrorT
         return (null);
     }
 
-    const copyToClipboard = () => {
-        navigator.clipboard.writeText(value.str);
-        vscode.showInfoMessage('Value has been copied to clipboard');
-    };
+    const copyButtonRef = React.useRef<HTMLElement>(null);
+    const showButtonRef = React.useRef<HTMLElement>(null);
 
-    const changeTypeClass = 'value-'+value.changeType;
+    React.useEffect(() => {
+        const copyBtn = copyButtonRef.current;
+        const showBtn = showButtonRef.current;
+
+        const handleCopy = (event: MouseEvent) => {
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+            navigator.clipboard.writeText(value.str).then(
+                () => vscode.showInfoMessage('Value has been copied to clipboard'),
+                (err) => vscode.showErrorMessage('Failed to copy value: ' + err)
+            );
+        };
+
+        const handleShow = (event: MouseEvent) => {
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+            vscode.showVariableValue(value.id);
+        };
+
+        copyBtn?.addEventListener('click', handleCopy);
+        showBtn?.addEventListener('click', handleShow);
+
+        return () => {
+            copyBtn?.removeEventListener('click', handleCopy);
+            showBtn?.removeEventListener('click', handleShow);
+        };
+    }, [value.id, value.str]);
+
+    const changeHintKey = value.changeType as keyof typeof changeHints;
+    const changeHint = changeHints[changeHintKey] ?? '';
+    const changeTypeClass = 'value-' + value.changeType;
+    const isSequence = value.prefix === '<<' && value.postfix === '>>';
+    const hasValueChildren = hasVariableChildrenToDisplay(value);
+    const hasDeletedChildren = !isSequence && Array.isArray(value.deletedItems) && value.deletedItems.length > 0;
+    const hasChildren = hasValueChildren || hasDeletedChildren;
 
     return (
-        <VSCodeTreeItem expanded={expanded} onExpandedChanged={handleExpanded}>
+        <VscodeTreeItem branch={hasChildren}>
             <div className="var-block">
-                <div className="var-name" title={changeHints[value.changeType]}>
+                <div className="var-name" title={changeHint}>
                     <span className={changeTypeClass}> {value.key} </span>
 
                     {value.items &&
@@ -42,45 +70,43 @@ export const ErrorTraceVariable = React.memo(({value, stateId, settings}: ErrorT
                         </span>}
                 </div>
 
-                <div className={'var-value ' + changeTypeClass} title={changeHints[value.changeType]}>
+                <div className={'var-value ' + changeTypeClass} title={changeHint}>
                     <Ansi>{value.str}</Ansi>
                 </div>
 
                 <div className="var-menu">
                     <span
                         hidden={value.changeType !== 'D'}
-                        title="Dislpay value"
-                        onClick={() => vscode.showVariableValue(value.id)}
-                        className="var-button codicon codicon-link-external"/>
+                        title="Display value"
+                        ref={showButtonRef}
+                        className="var-button codicon codicon-link-external" />
 
                     <span
                         title="Copy value to clipboard"
-                        onClick={copyToClipboard}
-                        className="var-button codicon codicon-copy"/>
+                        ref={copyButtonRef}
+                        className="var-button codicon codicon-copy" />
                 </div>
             </div>
 
 
-            {hasVariableChildrenToDisplay(value) &&
-                (!expanded ? <VSCodeTreeItem/> :
-                    (value as CollectionValue).items.map(
-                        (childValue) =>
-                            <ErrorTraceVariable
-                                key={childValue.id}
-                                value={childValue as CollectionValue}
-                                stateId={stateId}
-                                settings={settings}/>))}
+            {hasValueChildren &&
+                (value as CollectionValue).items.map(
+                    (childValue) =>
+                        <ErrorTraceVariable
+                            key={childValue.id}
+                            value={childValue as CollectionValue}
+                            stateId={stateId}
+                            settings={settings} />)}
 
-            {value.deletedItems &&
-                (!expanded ? <VSCodeTreeItem/> :
-                    value.deletedItems.map(
-                        (childValue) =>
-                            <ErrorTraceVariable
-                                key={childValue.id}
-                                value={childValue as CollectionValue}
-                                stateId={stateId}
-                                settings={settings}/>))}
-        </VSCodeTreeItem>
+            {!isSequence && value.deletedItems &&
+                value.deletedItems.map(
+                    (childValue) =>
+                        <ErrorTraceVariable
+                            key={childValue.id}
+                            value={childValue as CollectionValue}
+                            stateId={stateId}
+                            settings={settings} />)}
+        </VscodeTreeItem>
     );
 });
 
@@ -91,8 +117,9 @@ function hasVariableChildrenToDisplay(value: CollectionValue) {
 const changeHints = {
     A: 'This item has been added since the previous state',
     M: 'This item has been modified since the previous state',
-    D: 'This item has been deleted since the previous state'
-};
+    D: 'This item has been deleted since the previous state',
+    N: 'This item is unchanged since the previous state'
+} as const;
 
 function checkFilter(str: string, filterItems: string[]): boolean {
     if (filterItems.length === 0) {

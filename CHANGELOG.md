@@ -1,3 +1,14 @@
+# We have transitioned to a rolling release model. For the latest updates and changes, please visit: https://github.com/tlaplus/vscode-tlaplus/commits/master/.
+
+----
+
+## 1.7.0 
+
+### Enhancements
+* Generate PDF feature matching the toolbox by adding missing settings.
+* New setting `TLC Model Checker: Preserve Editor Focus` allows keeping focus on the editor after opening the TLC model checker window.
+
+
 ## 1.5.4 &ndash; 21st March, 2021
 
 ### Enhancements

@@ -52,6 +52,84 @@ suite('TLA Symbols Provider Test Suite', () => {
         ]);
     });
 
+    test('Finds items in CONSTANT operators', () => {
+        const cases = [
+            {
+                input: [
+                    'CONSTANTS Baz(_)'
+                ],
+                expected: [
+                    symConst('Baz', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 10)))
+                ]
+            },
+            {
+                input: [
+                    'CONSTANTS Baz( _ )'
+                ],
+                expected: [
+                    symConst('Baz', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 10)))
+                ]
+            },
+            {
+                input: [
+                    'CONSTANTS Baz(_, _)'
+                ],
+                expected: [
+                    symConst('Baz', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 10)))
+                ]
+            },
+            {
+                input: [
+                    'CONSTANTS Foo(_), Bar'
+                ],
+                expected: [
+                    symConst('Foo', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 10))),
+                    symConst('Bar', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 18)))
+                ]
+            },
+            {
+                input: [
+                    'CONSTANTS Bar, Foo(_)'
+                ],
+                expected: [
+                    symConst('Bar', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 10))),
+                    symConst('Foo', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 18)))
+                ]
+            },
+            {
+                input: [
+                    'CONSTANTS Foo(_, _), Bar'
+                ],
+                expected: [
+                    symConst('Foo', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 10))),
+                    symConst('Bar', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 20)))
+                ]
+            },
+            {
+                input: [
+                    'CONSTANTS Bar, Foo(_, _)'
+                ],
+                expected: [
+                    symConst('Bar', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 10))),
+                    symConst('Foo', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 18)))
+                ]
+            },
+            {
+                input: [
+                    'CONSTANTS Bar, Foo(_, _, _), Baz'
+                ],
+                expected: [
+                    symConst('Bar', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 10))),
+                    symConst('Foo', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 18))),
+                    symConst('Baz', ROOT_CONTAINER_NAME, loc(doc.uri, pos(0, 29))),
+                ]
+            }
+        ];
+        for (const {input, expected} of cases) {
+            return assertSymbols(doc, input, expected);
+        }
+    });
+
     test('Finds items in VARIABLE', () => {
         return assertSymbols(doc, [
             'VARIABLE Foo, Bar'
@@ -452,6 +530,48 @@ suite('TLA Symbols Provider Test Suite', () => {
             'end algorithm; *)'
         ], [
             symPlusCal(PLUS_CAL_DEFAULT_NAME, loc(doc.uri, range(0, 0, 3, 17)))
+        ]);
+    });
+
+    test('Ends PlusCal at BEGIN TRANSLATION without checksum', () => {
+        return assertSymbols(doc, [
+            '(* --algorithm foo',
+            'begin',
+            '  skip;',
+            'end algorithm; *)',
+            '\\* BEGIN TRANSLATION',
+            'VARIABLE pc',
+        ], [
+            symVar('pc', ROOT_CONTAINER_NAME, loc(doc.uri, pos(5, 9))),
+            symPlusCal('foo', loc(doc.uri, range(0, 0, 3, 17)))
+        ]);
+    });
+
+    test('Ends PlusCal at BEGIN TRANSLATION with checksum', () => {
+        return assertSymbols(doc, [
+            '(* --algorithm foo',
+            'begin',
+            '  skip;',
+            'end algorithm; *)',
+            '\\* BEGIN TRANSLATION (chksum(pcal) = "abc123" /\\ chksum(tla) = "def456")',
+            'VARIABLE pc',
+        ], [
+            symVar('pc', ROOT_CONTAINER_NAME, loc(doc.uri, pos(5, 9))),
+            symPlusCal('foo', loc(doc.uri, range(0, 0, 3, 17)))
+        ]);
+    });
+
+    test('Ends PlusCal at BEGIN TRANSLATION with hash comment', () => {
+        return assertSymbols(doc, [
+            '(* --algorithm foo',
+            'begin',
+            '  skip;',
+            'end algorithm; *)',
+            '\\* BEGIN TRANSLATION - the hash of the PCal code: PCal-e313c8def40ad1e3112011f0db802650',
+            'VARIABLE pc',
+        ], [
+            symVar('pc', ROOT_CONTAINER_NAME, loc(doc.uri, pos(5, 9))),
+            symPlusCal('foo', loc(doc.uri, range(0, 0, 3, 17)))
         ]);
     });
 

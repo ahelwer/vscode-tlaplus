@@ -1,15 +1,15 @@
 {
-    "name": "vscode-tlaplus",
-    "displayName": "TLA+",
-    "version": "1.6.0",
+    "name": "vscode-ide",
+    "displayName": "TLA+ (Temporal Logic of Actions)",
+    "version": "1.7.0",
     "description": "TLA+ language support",
-    "publisher": "alygin",
+    "publisher": "tlaplus",
     "license": "MIT",
     "author": {
-        "name": "Andrew Lygin"
+        "name": "TLA+ Community"
     },
     "engines": {
-        "vscode": "^1.82.0"
+        "vscode": "^1.96.0"
     },
     "categories": [
         "Programming Languages",
@@ -20,10 +20,10 @@
     ],
     "repository": {
         "type": "git",
-        "url": "https://github.com/alygin/vscode-tlaplus.git"
+        "url": "https://github.com/tlaplus/vscode-tlaplus.git"
     },
     "bugs": {
-        "url": "https://github.com/alygin/vscode-tlaplus/issues"
+        "url": "https://github.com/tlaplus/vscode-tlaplus/issues"
     },
     "icon": "resources/images/tlaplus.png",
     "keywords": [
@@ -35,23 +35,17 @@
         "Modeling"
     ],
     "activationEvents": [
-        "onLanguage:tlaplus",
-        "onCommand:tlaplus.parse",
-        "onCommand:tlaplus.model.check.run",
-        "onCommand:tlaplus.model.check.customRun",
-        "onCommand:tlaplus.exportToTex",
-        "onCommand:tlaplus.exportToPdf",
-        "onCommand:tlaplus.evaluateSelection",
-        "onCommand:tlaplus.evaluateExpression",
         "workspaceContains:**/*.tla"
     ],
     "main": "./out/main.js",
     "browser": "./out/main.browser.js",
-    "files": [
-        "resources",
-        "tools"
-    ],
     "contributes": {
+        "mcpServerDefinitionProviders": [
+            {
+                "id": "tlaplus.mcp-server",
+                "label": "TLA+ MCP Server"
+            }
+        ],
         "terminal": {
             "profiles": [
                 {
@@ -105,6 +99,12 @@
                 "extensions": [
                     ".out"
                 ]
+            },
+            {
+                "id": "tlaplus_ndjson",
+                "extensions": [
+                    ".ndjson"
+                ]
             }
         ],
         "grammars": [
@@ -127,6 +127,172 @@
                 "language": "tlaplus_out",
                 "scopeName": "source.tlaplus.out",
                 "path": "./languages/out-grammar.json"
+            }
+        ],
+        "languageModelTools": [
+            {
+                "name": "chat-tools-tlaplus_sany_parse",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "tlaplus_parse",
+                "userDescription": "Parse the TLA+ module using SANY provided as an input file.",
+                "modelDescription": "Parse the TLA+ module provided as an input file with SANY from the TLA+ tools. Use this tool when you need to parse a TLA+ module and check for syntax and level-checking errors.",
+                "displayName": "TLA+: Parse module",
+                "tags": [
+                    "editors",
+                    "chat-tools-tlaplus"
+                ],
+                "icon": "$(files)",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "fileName": {
+                            "type": "string",
+                            "description": "The full path to the file containing the TLA+ module to parse."
+                        }
+                    },
+                    "required": [
+                        "fileName"
+                    ]
+                }
+            },
+            {
+                "name": "chat-tools-tlaplus_sany_symbol",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "tlaplus_symbol",
+                "userDescription": "TLA+: List all symbols in a TLA+ module.",
+                "modelDescription": "Extract all symbols from the given TLA+ module. Use this tool when you need to identify the symbols defined in a TLA+ spec—for example, when generating a TLC configuration file. It helps you determine the list of CONSTANTS, the initialization predicate, the next-state relation, the overall behavior specification (Spec), and any defined safety or liveness properties.",
+                "displayName": "TLA+: List all symbols",
+                "tags": [
+                    "editors",
+                    "chat-tools-tlaplus"
+                ],
+                "icon": "$(files)",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "fileName": {
+                            "type": "string",
+                            "description": "The full path to the file containing the TLA+ module."
+                        }
+                    },
+                    "required": [
+                        "fileName"
+                    ]
+                }
+            },
+            {
+                "name": "chat-tools-tlaplus_tlc_smoke",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "tlaplus_smoke",
+                "userDescription": "Smoke test the TLA+ module using TLC with the provided input file. ",
+                "modelDescription": "Smoke test the TLA+ module using TLC with the provided input file. Smoke testing is a lightweight verification method that runs TLC to randomly generate as many behaviors as possible within a specified time limit. Unlike exhaustive model checking, it does not explore the entire state space.  If no counterexample is found during smoke testing, this does not guarantee that the module is correct. However, if a counterexample is found, it proves that the module violates at least one of its properties. Note that, unlike in exhaustive model checking, any counterexample found may not be minimal. \"Smoke testing\" is defined to be running TLC's simulation under a tight time budget.",
+                "displayName": "TLA+: Smoke Test model",
+                "tags": [
+                    "editors",
+                    "chat-tools-tlaplus"
+                ],
+                "icon": "$(files)",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "fileName": {
+                            "type": "string",
+                            "description": "The full path to the file containing the TLA+ module to parse."
+                        },
+                        "configFileName": {
+                            "type": "string",
+                            "description": "The optional name of the TLC configuration file to use."
+                        },
+                        "extraOpts": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "Optional array of additional command-line options to pass to TLC beyond [-simulate]."
+                        }
+                    },
+                    "required": [
+                        "fileName"
+                    ]
+                }
+            },
+            {
+                "name": "chat-tools-tlaplus_tlc_explore",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "tlaplus_explore",
+                "userDescription": "Explore the TLA+ module using TLC with the provided input file.",
+                "modelDescription": "Explore the given TLA+ module by using TLC to randomly generate and print a behavior—a sequence of states, where each state represents an assignment of values to the module's variables. Choose a meaningful value for the behavior length N that is neither too small nor too large, based on your estimate of what constitutes an interesting behavior for this particular module.",
+                "displayName": "TLA+: Explore model",
+                "tags": [
+                    "editors",
+                    "chat-tools-tlaplus"
+                ],
+                "icon": "$(files)",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "fileName": {
+                            "type": "string",
+                            "description": "The full path to the file containing the TLA+ module to parse."
+                        },
+                        "behaviorLength": {
+                            "type": "number",
+                            "minimum": 1,
+                            "description": "The length of the behavior to generate."
+                        },
+                        "configFileName": {
+                            "type": "string",
+                            "description": "The optional name of the TLC configuration file to use."
+                        },
+                        "extraOpts": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "Optional array of additional command-line options to pass to TLC beyond [-simulate, -invlevel]."
+                        }
+                    },
+                    "required": [
+                        "fileName",
+                        "behaviorLength"
+                    ]
+                }
+            },
+            {
+                "name": "chat-tools-tlaplus_tlc_check",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "tlaplus_check",
+                "userDescription": "Exhaustively model-check the TLA+ module provided as an input file with TLC.",
+                "modelDescription": "Exhaustively model-check the TLA+ module provided as an input file with TLC. Model checking is a formal verification technique that systematically explores the state space of a system to ensure its correctness. It can be used to check safety and liveness properties, as well as to find counterexamples. Due to state-space explostion, model checking may take a long time, and it may be impossible to check large models exhaustively.",
+                "displayName": "TLA+: Check model with TLC",
+                "tags": [
+                    "editors",
+                    "chat-tools-tlaplus"
+                ],
+                "icon": "$(files)",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "fileName": {
+                            "type": "string",
+                            "description": "The full path to the file containing the TLA+ module to parse."
+                        },
+                        "configFileName": {
+                            "type": "string",
+                            "description": "The optional name of the TLC configuration file to use."
+                        },
+                        "extraOpts": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "Optional array of additional command-line options to pass to TLC beyond [-modelcheck]."
+                        }
+                    },
+                    "required": [
+                        "fileName"
+                    ]
+                }
             }
         ],
         "commands": [
@@ -176,6 +342,11 @@
                 "category": "TLA+"
             },
             {
+                "command": "tlaplus.coverage.visualize",
+                "title": "Visualize simulation coverage",
+                "category": "TLA+"
+            },
+            {
                 "command": "tlaplus.evaluateSelection",
                 "title": "Evaluate selected expression",
                 "category": "TLA+",
@@ -215,6 +386,23 @@
                 "command": "tlaplus.tlaps.check-step",
                 "title": "Check proof step in TLAPS",
                 "category": "TLA+"
+            },
+            {
+                "command": "tlaplus.tlc.profiler.toggle",
+                "title": "Toggle Coverage Visualization",
+                "category": "TLA+",
+                "icon": "$(flame)"
+            },
+            {
+                "command": "tlaplus.tlc.profiler.clear",
+                "title": "Clear Coverage Data",
+                "category": "TLA+"
+            },
+            {
+                "command": "tlaplus.debugger.gotoState",
+                "title": "Go to State",
+                "category": "TLA+",
+                "icon": "$(debug-step-over)"
             }
         ],
         "snippets": [
@@ -280,6 +468,10 @@
                 },
                 {
                     "command": "tlaplus.repl.run"
+                },
+                {
+                    "command": "tlaplus.debugger.gotoState",
+                    "when": "false"
                 }
             ],
             "explorer/context": [
@@ -316,9 +508,29 @@
                     "command": "tlaplus.debugger.run",
                     "when": "resourceLangId == tlaplus || editorLangId == tlaplus_cfg",
                     "group": "1_run@20"
+                },
+                {
+                    "command": "tlaplus.tlc.profiler.toggle",
+                    "when": "resourceExtname == .tla",
+                    "group": "navigation"
+                }
+            ],
+            "debug/variables/context": [
+                {
+                    "command": "tlaplus.debugger.gotoState",
+                    "when": "debugType == tlaplus && tlaplus.debugger.supportsGotoState && debugProtocolVariableMenuContext == 'state'",
+                    "group": "3_modifications"
                 }
             ]
         },
+        "keybindings": [
+            {
+                "command": "tlaplus.debugger.gotoState",
+                "key": "ctrl+shift+g",
+                "mac": "cmd+shift+g",
+                "when": "debugType == tlaplus && tlaplus.debugger.supportsGotoState && focusedView == workbench.debug.variablesView"
+            }
+        ],
         "configuration": {
             "type": "object",
             "title": "TLA+",
@@ -327,14 +539,14 @@
                     "type": "string",
                     "scope": "window",
                     "default": "",
-                    "description": "Path to Java (8 or higher, 11 is recommended) home directory that should be used to run TLA+ tools.",
+                    "markdownDescription": "Path to Java 11 (or higher) home directory that should be used to run TLA+ tools (akin to JAVA_HOME). [More info](https://docs.tlapl.us/using:vscode:installing_java#configure_the_extension)",
                     "maxLength": 1000
                 },
                 "tlaplus.java.options": {
                     "type": "string",
                     "scope": "window",
                     "default": "",
-                    "markdownDescription": "Java options to use when running TLA+ tools. [How it works.](https://github.com/alygin/vscode-tlaplus/wiki/Java-Options)",
+                    "markdownDescription": "Java options to use when running TLA+ tools. [How it works.](https://github.com/tlaplus/vscode-tlaplus/wiki/Java-Options)",
                     "maxLength": 1000
                 },
                 "tlaplus.pluscal.options": {
@@ -348,7 +560,7 @@
                     "type": "string",
                     "scope": "window",
                     "default": "",
-                    "description": "Additional options to pass to TLC.",
+                    "markdownDescription": "Additional options to pass to TLC. Full list of available parameters is [here](https://github.com/tlaplus/tlaplus/blob/master/general/docs/current-tools.md).",
                     "maxLength": 1000
                 },
                 "tlaplus.tlc.modelChecker.optionsPrompt": {
@@ -362,6 +574,12 @@
                     "scope": "window",
                     "default": true,
                     "description": "Send TLC output to .out file."
+                },
+                "tlaplus.tlc.modelChecker.preserveEditorFocus": {
+                    "type": "boolean",
+                    "scope": "window",
+                    "default": true,
+                    "description": "When enabled, keeps focus on the editor after opening the TLC model checker window."
                 },
                 "tlaplus.tlc.statisticsSharing": {
                     "type": "string",
@@ -379,12 +597,61 @@
                         "No TLC statistics will be shared."
                     ]
                 },
+                "tlaplus.mcp.port": {
+                    "type": "number",
+                    "scope": "window",
+                    "default": 0,
+                    "markdownDescription": "Listening port for TLA+ MCP server. If set to -1, MCP server will be disabled. Set to 0 to have the server listen on a non-deterministically assigned available port. Restart VSCode to apply changes."
+                },
+                "tlaplus.mcp.enableFilesystemTools": {
+                    "type": "boolean",
+                    "scope": "window",
+                    "default": false,
+                    "markdownDescription": "Enable filesystem tools (list_directory, read_file, write_file) in the MCP server. These tools allow reading and writing files within the workspace. Restart VSCode to apply changes. It is unlikely that you will want to enable this, because VSCode and Cursor already provide filesystem operations."
+                },
+                "tlaplus.mcp.enableKnowledgeBaseTools": {
+                    "type": "boolean",
+                    "scope": "window",
+                    "default": false,
+                    "markdownDescription": "Enable the knowledge-base *tools* in the MCP server in addition to the knowledge-base *resources*. The two tools tlaplus_mcp_knowledge_list and tlaplus_mcp_knowledge_get allow you to search and read TLA+ knowledge-base articles as MCP tools. Restart VSCode to apply the changes. You’ll rarely need to enable this option, since both VSCode and Cursor already support MCP resources."
+                },
+                "tlaplus.unicode.autocomplete": {
+                    "type": "boolean",
+                    "scope": "window",
+                    "default": false,
+                    "markdownDescription": "Enable Unicode autocomplete in the editor. Requires reload to update."
+                },
                 "tlaplus.pdf.convertCommand": {
                     "default": "pdflatex",
                     "type": "string",
                     "scope": "application",
                     "maxLength": 1000,
                     "description": "Command to produce PDFs from .tex files."
+                },
+                "tlaplus.pdf.commentsShade": {
+                    "default": true,
+                    "type": "boolean",
+                    "scope": "application",
+                    "description": "If enabled, comments will have a gray background."
+                },
+                "tlaplus.pdf.commentsShadeColor": {
+                    "default": 0.85,
+                    "type": "number",
+                    "scope": "application",
+                    "maxLength": 10,
+                    "description": "If comments are shaded in gray, this config changes the darkness of the shading. This must be a number between 0.0 (completely black) and 1.0 (no shading)."
+                },
+                "tlaplus.pdf.numberLines": {
+                    "default": false,
+                    "type": "boolean",
+                    "scope": "application",
+                    "description": "Show line numbers in PDFs."
+                },
+                "tlaplus.pdf.noPcalShade": {
+                    "default": false,
+                    "type": "boolean",
+                    "scope": "application",
+                    "description": "Causes a PlusCal algorithm (which appear in a comment) not to be shaded.  (The algorithm's comments will be shaded.)"
                 },
                 "tlaplus.tlaps.enabled": {
                     "type": "boolean",
@@ -393,20 +660,63 @@
                 },
                 "tlaplus.tlaps.lspServerCommand": {
                     "type": "array",
-                    "items": {"type": "string"},
+                    "items": {
+                        "type": "string"
+                    },
                     "description": "Command and arguments to start a TLAPS LSP server.",
-                    "default": ["opam", "exec", "--", "tlapm_lsp", "--log-io", "--log-to=/tmp/tlapm_lsp.log"]
+                    "default": [
+                        "opam",
+                        "exec",
+                        "--",
+                        "tlapm_lsp",
+                        "--log-io",
+                        "--log-to=/tmp/tlapm_lsp.log"
+                    ]
                 },
                 "tlaplus.tlaps.wholeLine": {
                     "type": "boolean",
                     "default": true,
                     "description": "Mark proof step states using whole line."
                 },
+                "tlaplus.formatter.enabled": {
+                    "type": "boolean",
+                    "scope": "window",
+                    "default": true,
+                    "markdownDescription": "Enable the TLA+ document formatter."
+                },
                 "tlaplus.moduleSearchPaths": {
                     "type": "array",
-                    "items": {"type": "string"},
+                    "items": {
+                        "type": "string"
+                    },
                     "description": "Paths to look for TLA+ modules.",
                     "default": []
+                },
+                "tlaplus.tlc.sequenceDiagram.traceVariable": {
+                    "type": "string",
+                    "scope": "window",
+                    "default": "_seqDiagramTrace",
+                    "markdownDescription": "Name of the TLA+ variable that holds the message trace (a sequence of records with `src`, `dst`, `msg`, etc.). After each TLC run, if the error trace contains this variable, a PlantUML sequence diagram is generated and opened beside the editor. Use a TLC `ALIAS` to map your spec's variable to this well-known name."
+                },
+                "tlaplus.tlc.profiler.enabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Enable TLC coverage visualization by default"
+                },
+                "tlaplus.tlc.profiler.relativeScale": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Use relative scaling (percentage of max) instead of absolute invocation counts"
+                },
+                "tlaplus.tlc.profiler.thresholds": {
+                    "type": "object",
+                    "default": {
+                        "rare": 10,
+                        "low": 100,
+                        "medium": 1000,
+                        "high": 10000
+                    },
+                    "description": "Invocation count thresholds for coverage levels"
                 }
             }
         },
@@ -494,12 +804,14 @@
                 {
                     "id": "tlaplus.current-proof-step",
                     "name": "Current Proof Step",
-                    "type": "webview"
+                    "type": "webview",
+                    "icon": "resources/images/tlaplus.svg"
                 },
                 {
                     "id": "tlaplus.module-search-paths",
                     "name": "Module Search Paths",
-                    "type": "tree"
+                    "type": "tree",
+                    "icon": "resources/images/tlaplus.svg"
                 }
             ]
         }
@@ -508,43 +820,58 @@
         "vscode:prepublish": "npm run compile -- --production",
         "compile": "node ./esbuild.js",
         "lint": "eslint --ext .ts,.tsx src/ tests/",
+        "lint:fix": "eslint --fix --ext .ts,.tsx src/ tests/",
         "watch": "npm run compile -- --watch",
-        "pretest": "tsc -p ./",
+        "pretest": "tsc -p ./ && node -e \"require('fs').cpSync('tools', 'out/tools', {recursive: true})\"",
         "test": "node ./out/tests/runTest.js",
-        "test:tlaplus-grammar": "vscode-tmgrammar-test ./tests/suite/languages/tlaplus-grammar-test.tla -g ./languages/tlaplus-grammar.json -g ./languages/pluscal-grammar.json"
+        "test:tlaplus-grammar": "vscode-tmgrammar-test ./tests/suite/languages/*.tla -g ./languages/tlaplus-grammar.json -g ./languages/pluscal-grammar.json",
+        "prepare:playwright": "playwright install --with-deps chromium",
+        "pretest:playwright": "npm run compile && npm run pretest && node scripts/playwright-generate-check-result.js",
+        "test:playwright": "playwright test"
     },
     "devDependencies": {
+        "@playwright/test": "^1.56.1",
+        "@types/adm-zip": "^0.5.7",
+        "@types/express": "^5.0.2",
         "@types/glob": "^8.1.0",
         "@types/mocha": "^10.0.1",
-        "@types/node": "^18.15.0",
+        "@types/node": "^22.0.0",
         "@types/react": "^18.2.6",
         "@types/react-dom": "^18.2.4",
-        "@types/vscode": "^1.82.0",
+        "@types/vscode": "^1.95.0",
         "@typescript-eslint/eslint-plugin": "^5.59.5",
         "@typescript-eslint/parser": "^5.59.5",
         "@vscode/debugadapter-testsupport": "^1.63.0",
         "@vscode/test-electron": "^2.3.8",
+        "@vscode/test-web": "^0.0.74",
         "esbuild": "^0.17.19",
         "eslint": "^8.40.0",
+        "fast-check": "^4.1.1",
         "glob": "^8.1.0",
         "mocha": "^10.2.0",
-        "node": "^18.15.0",
+        "node": "^22.0.0",
         "source-map-support": "^0.5.19",
-        "typescript": "^5.0.4",
+        "typescript": "^5.7.2",
         "vscode-tmgrammar-test": "^0.1.1"
     },
     "dependencies": {
-        "@microsoft/fast-components": "^2.30.6",
-        "@microsoft/fast-react-wrapper": "^0.3.18",
+        "@cocalc/ansi-to-react": "^7.0.0",
+        "@modelcontextprotocol/sdk": "^1.17.2",
+        "@vscode-elements/elements": "^2.3.1",
+        "@vscode-elements/react-elements": "^2.3.1",
         "@vscode/codicons": "^0.0.33",
         "@vscode/debugadapter": "^1.63.0",
-        "@vscode/webview-ui-toolkit": "^1.2.2",
-        "vscode-languageclient": "^9.0.0",
+        "adm-zip": "^0.5.16",
         "await-notify": "^1.0.1",
+        "chart.js": "^4.4.1",
+        "express": "^5.1.0",
+        "fast-xml-parser": "^5.2.1",
         "moment": "^2.29.4",
         "react": "^18.2.0",
+        "react-chartjs-2": "^5.2.0",
         "react-dom": "^18.2.0",
-        "@cocalc/ansi-to-react": "^7.0.0",
-        "vscode-uri": "^3.0.7"
+        "vscode-languageclient": "^9.0.0",
+        "vscode-uri": "^3.0.7",
+        "zod": "^3.24.4"
     }
 }

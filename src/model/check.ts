@@ -1,7 +1,6 @@
 import { Range, Position } from 'vscode';
 import * as path from 'path';
 import { DCollection } from '../diagnostic';
-import { isNumber } from 'util';
 import { Moment } from 'moment';
 
 export enum CheckState {
@@ -168,7 +167,7 @@ export class Value {
     }
 
     setDeleted(): Value {
-        this.changeType = Change.MODIFIED;
+        this.changeType = Change.DELETED;
         return this;
     }
 
@@ -238,6 +237,13 @@ export abstract class CollectionValue extends Value {
                 }
             }
         }
+        if (this.deletedItems) {
+            for (const item of this.deletedItems) {
+                if (item.id === id) {
+                    return item;
+                }
+            }
+        }
         return undefined;
     }
 
@@ -281,45 +287,67 @@ export class SetValue extends CollectionValue {
             return false;
         }
 
-        const o = (other as SetValue);
-
+        const o = other as SetValue;
         let modified = false;
-        const deletedItems = [];
+        const deletedItems: Value[] = [];
 
-        let i = 0;
-        for (; i < this.items.length; i++) {
-            let notfound = true;
-            let j = 0;
-            while (notfound && j < o.items.length) {
-                if (this.items[i].str === o.items[j].str) {
-                    notfound = false;
-                }
-                j++;
+        // Build arrays to track which items we've matched
+        const thisMatched = new Array(this.items.length).fill(false);
+        const otherMatched = new Array(o.items.length).fill(false);
+
+        // Note: Although this is a SetValue, the class doesn't enforce uniqueness
+        // SetValue allows duplicates in its constructor: new SetValue('test', [valueA, valueB, valueA])
+        // So, we need to handle multiple indices for the same string value
+        const otherItemMap = new Map<string, number[]>();
+        for (let j = 0; j < o.items.length; j++) {
+            const str = o.items[j].str;
+            if (!otherItemMap.has(str)) {
+                otherItemMap.set(str, []);
             }
-            if (notfound) {
+            otherItemMap.get(str)?.push(j);
+        }
+
+        for (let i = 0; i < this.items.length; i++) {
+            const str = this.items[i].str;
+            const otherIndices = otherItemMap.get(str);
+            if (otherIndices && otherIndices.length > 0) {
+                // Find first unmatched index in other set
+                for (const j of otherIndices) {
+                    if (!otherMatched[j]) {
+                        thisMatched[i] = true;
+                        otherMatched[j] = true;
+                        // Item exists in both sets, remains NOT_CHANGED
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Find deleted items (in this but not matched)
+        for (let i = 0; i < this.items.length; i++) {
+            if (!thisMatched[i]) {
                 deletedItems.push(this.items[i]);
                 modified = true;
             }
         }
-        if (deletedItems.length > 0) {
-            o.addDeletedItems(deletedItems);
-            o.setModified();
+
+        // Mark added items (in other but not matched)
+        for (let j = 0; j < o.items.length; j++) {
+            if (!otherMatched[j]) {
+                o.items[j].changeType = Change.ADDED;
+                modified = true;
+            }
         }
 
-        for (i = 0; i < o.items.length; i++) {
-            let notfound = true;
-            let j = 0;
-            while (notfound && j < this.items.length) {
-                if (this.items[j].str === o.items[i].str) {
-                    notfound = false;
-                }
-                j++;
-            }
-            if (notfound) {
-                o.items[i].setAdded();
-                o.setModified();
-            }
+        // Add deleted items to other
+        if (deletedItems.length > 0) {
+            o.addDeletedItems(deletedItems);
         }
+
+        if (modified) {
+            o.changeType = Change.MODIFIED;
+        }
+
         return modified;
     }
 }
@@ -439,13 +467,19 @@ export enum ModelCheckResultSource {
 export class SpecFiles {
     readonly tlaFileName: string;
     readonly cfgFileName: string;
+    readonly modelName: string;
+    readonly outputDir: string;
 
     constructor(
         readonly tlaFilePath: string,
-        readonly cfgFilePath: string
+        readonly cfgFilePath: string,
+        modelName?: string,
+        outputDir?: string
     ) {
         this.tlaFileName = path.basename(tlaFilePath);
         this.cfgFileName = path.basename(cfgFilePath);
+        this.modelName = modelName ?? path.parse(cfgFilePath).name;
+        this.outputDir = outputDir ?? path.dirname(cfgFilePath);
     }
 }
 
@@ -478,6 +512,7 @@ export class ModelCheckResult {
         readonly workersCount: number,
         readonly collisionProbability: string | undefined,
         readonly outputLines: OutputLine[],
+        readonly traceFilePath: string | undefined,
     ) {
         this.stateName = getStateName(this.state);
         this.startDateTimeStr = dateTimeToStr(startDateTime);
@@ -503,7 +538,7 @@ export class ModelCheckResult {
     static createEmpty(source: ModelCheckResultSource): ModelCheckResult {
         return new ModelCheckResult(
             source, undefined, false, CheckState.Running, CheckStatus.Starting, undefined, [], [], [], [],
-            undefined, undefined, undefined, undefined, 0, undefined, []);
+            undefined, undefined, undefined, undefined, 0, undefined, [], undefined);
     }
 
     formatValue(valueId: number): string | undefined {
@@ -536,9 +571,17 @@ export function getStatusName(status: CheckStatus): string {
 }
 
 /**
+ * Finds and marks changes between two sets using unordered comparison.
+ */
+function findSetChanges(prev: SetValue, state: SetValue): boolean {
+    // Sets are unordered collections - always use unordered comparison
+    return prev.diff(state);
+}
+
+/**
  * Recursively finds and marks all the changes between two collections.
  */
-export function findChanges(prev: CollectionValue, state: CollectionValue): boolean {
+function findOrderedChanges(prev: CollectionValue, state: CollectionValue): boolean {
     let pi = 0;
     let si = 0;
     let modified = false;
@@ -581,6 +624,92 @@ export function findChanges(prev: CollectionValue, state: CollectionValue): bool
     return modified;
 }
 
+function findSequenceChanges(prev: SequenceValue, state: SequenceValue): boolean {
+    const prevItems = prev.items;
+    const stateItems = state.items;
+    if (prevItems.length === stateItems.length) {
+        return findOrderedChanges(prev, state);
+    }
+
+    let shorter = prevItems;
+    let longer = stateItems;
+    let firstShorter = true;
+    if (prevItems.length > stateItems.length) {
+        shorter = stateItems;
+        longer = prevItems;
+        firstShorter = false;
+    }
+
+    let isPrefix = true;
+    for (let i = 0; i < shorter.length; i++) {
+        if (shorter[i].str !== longer[i].str) {
+            isPrefix = false;
+            break;
+        }
+    }
+
+    let isSuffix = true;
+    for (let i = 0; i < shorter.length; i++) {
+        if (shorter[i].str !== longer[i + longer.length - shorter.length].str) {
+            isSuffix = false;
+            break;
+        }
+    }
+
+    if (isPrefix && isSuffix) {
+        if (firstShorter) {
+            isSuffix = false;
+        } else {
+            isPrefix = false;
+        }
+    } else if (!(isPrefix || isSuffix)) {
+        return findOrderedChanges(prev, state);
+    }
+
+    let modified = false;
+    const firstEltToMark = isPrefix ? shorter.length : 0;
+    const diffCount = longer.length - shorter.length;
+    if (firstShorter) {
+        for (let i = 0; i < diffCount; i++) {
+            stateItems[firstEltToMark + i].changeType = Change.ADDED;
+            modified = true;
+        }
+    } else {
+        const deletedItems: Value[] = [];
+        for (let i = 0; i < diffCount; i++) {
+            deletedItems.push(prevItems[firstEltToMark + i]);
+        }
+        if (deletedItems.length > 0) {
+            state.addDeletedItems(deletedItems);
+            modified = true;
+        }
+    }
+    if (modified) {
+        state.changeType = Change.MODIFIED;
+    }
+    return modified;
+}
+
+/**
+ * Recursively finds and marks all the changes between two collections.
+ */
+export function findChanges(prev: CollectionValue, state: CollectionValue): boolean {
+    // Special handling for sets - they are unordered collections
+    if (prev instanceof SetValue && state instanceof SetValue) {
+        return findSetChanges(prev, state);
+    }
+
+    if (prev instanceof SequenceValue && state instanceof SequenceValue) {
+        if (prev.items.length === state.items.length) {
+            return findOrderedChanges(prev, state);
+        }
+        return findSequenceChanges(prev, state);
+    }
+
+    // For other collections (structures, functions), use ordered comparison
+    return findOrderedChanges(prev, state);
+}
+
 function dateTimeToStr(dateTime: Moment | undefined): string {
     if (!dateTime) {
         return 'not yet';
@@ -589,7 +718,7 @@ function dateTimeToStr(dateTime: Moment | undefined): string {
 }
 
 function durationToStr(dur: number | undefined): string {
-    if (!isNumber(dur)) {
+    if (typeof dur !== 'number') {
         return '';
     }
     return `${dur} msec`;

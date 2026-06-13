@@ -1,7 +1,9 @@
 import * as cp from 'child_process';
 import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { PassThrough } from 'stream';
 import * as paths from './paths';
 import * as vscode from 'vscode';
 import { CFG_TLC_STATISTICS_TYPE, ShareOption } from './commands/tlcStatisticsCfg';
@@ -10,13 +12,17 @@ import { ToolOutputChannel } from './outputChannels';
 import { JavaVersionParser } from './parsers/javaVersion';
 
 // CFG_EXTENSION can be used to fetch all the settings for this extension
-const CFG_EXTENSION = '@ext:alygin.vscode-tlaplus';
+const CFG_EXTENSION = '@ext:tlaplus.vscode-ide';
 
 const CFG_JAVA_HOME = 'tlaplus.java.home';
 const CFG_JAVA_OPTIONS = 'tlaplus.java.options';
 const CFG_TLC_OPTIONS = 'tlaplus.tlc.modelChecker.options';
 const CFG_PLUSCAL_OPTIONS = 'tlaplus.pluscal.options';
 const CFG_TLC_OPTIONS_PROMPT = 'tlaplus.tlc.modelChecker.optionsPrompt';
+const CFG_TLA_PDF_NUMBER_LINES = 'tlaplus.pdf.numberLines';
+const CFG_TLA_PDF_NO_PCAL_SHADE = 'tlaplus.pdf.noPcalShade';
+const CFG_TLA_PDF_COMMENTS_SHADE = 'tlaplus.pdf.commentsShade';
+const CFG_TLA_PDF_COMMENTS_SHADE_COLOR = 'tlaplus.pdf.commentsShadeColor';
 
 const VAR_TLC_SPEC_NAME = /\$\{specName\}/g;
 const VAR_TLC_MODEL_NAME = /\$\{modelName\}/g;
@@ -25,8 +31,8 @@ const NO_ERROR = 0;
 const MIN_TLA_ERROR = 10;           // Exit codes not related to tooling start from this number
 const LOWEST_JAVA_VERSION = 8;
 const DEFAULT_GC_OPTION = '-XX:+UseParallelGC';
-const TLA_CMODS_LIB_NAME = 'CommunityModules-deps.jar';
-const TLA_TOOLS_LIB_NAME = 'tla2tools.jar';
+export const TLA_CMODS_LIB_NAME = 'CommunityModules-deps.jar';
+export const TLA_TOOLS_LIB_NAME = 'tla2tools.jar';
 const TLA_TOOLS_LIB_NAME_END_UNIX = '/' + TLA_TOOLS_LIB_NAME;
 const TLA_TOOLS_LIB_NAME_END_WIN = '\\' + TLA_TOOLS_LIB_NAME;
 const toolsJarPath = path.resolve(__dirname, '../tools/' + TLA_TOOLS_LIB_NAME);
@@ -34,6 +40,7 @@ const cmodsJarPath = path.resolve(__dirname, '../tools/' + TLA_CMODS_LIB_NAME);
 const javaCmd = 'java' + (process.platform === 'win32' ? '.exe' : '');
 const javaVersionChannel = new ToolOutputChannel('TLA+ Java version');
 const TLA_TOOLS_STANDARD_MODULES = '/tla2sany/StandardModules';
+const TLA_TOOLS_PLUSCAL_PARAM_SKIP_CFG_CREATION = '-nocfg';
 
 let lastUsedJavaHome: string | undefined;
 let cachedJavaPath: string | undefined;
@@ -44,15 +51,40 @@ export enum TlaTool {
     PLUS_CAL = 'pcal.trans',
     REPL = 'tlc2.REPL',
     SANY = 'tla2sany.SANY',
+    XMLExporter = 'tla2sany.xml.XMLExporter',
     TLC = 'tlc2.TLC',
     TEX = 'tla2tex.TLA'
 }
 
 export class ToolProcessInfo {
+    readonly mergedOutput: PassThrough;
+
     constructor(
         readonly commandLine: string,
         readonly process: ChildProcess
-    ) {}
+    ) {
+        // Merge stdout and stderr into a single stream
+        this.mergedOutput = new PassThrough();
+        if (process.stdout && typeof process.stdout.pipe === 'function') {
+            process.stdout.pipe(this.mergedOutput, { end: false });
+        }
+        if (process.stderr && typeof process.stderr.pipe === 'function') {
+            process.stderr.pipe(this.mergedOutput, { end: false });
+        }
+        // Close merged stream when process ends
+        // Attach listener before checking exit status to avoid race
+        const endMerged = () => this.mergedOutput.end();
+        process.once('exit', endMerged);
+        process.once('close', endMerged);
+        // If the process already exited before listeners are attached, defer to the
+        // next event-loop "check" phase (setImmediate) so the current stack finishes
+        // and late subscribers can still observe the merged stream's `end` event.
+        // Calling end() twice is safe because PassThrough ignores subsequent calls.
+        // cf. https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick#processnexttick-vs-setimmediate
+        if (process.exitCode !== null) {
+            setImmediate(endMerged);
+        }
+    }
 }
 
 /**
@@ -70,7 +102,7 @@ export class JavaVersion {
     constructor(
         readonly version: string,
         readonly fullOutput: string[]
-    ) {}
+    ) { }
 }
 
 function makeTlaLibraryJavaOpt(): string {
@@ -95,16 +127,75 @@ export async function runSany(tlaFilePath: string): Promise<ToolProcessInfo> {
     return runTool(
         TlaTool.SANY,
         tlaFilePath,
-        [ path.basename(tlaFilePath) ],
-        [ makeTlaLibraryJavaOpt() ]
+        [path.basename(tlaFilePath)],
+        [makeTlaLibraryJavaOpt()]
     );
 }
 
-export async function runTex(tlaFilePath: string): Promise<ToolProcessInfo> {
+export async function runXMLExporter(
+    uri: vscode.Uri, addRetCodeHandler: boolean = true, includeExtendedModules: boolean = false
+): Promise<ToolProcessInfo> {
+    // If the URI scheme is our 'jarfile' scheme, SANY accepts the file name as is.
+    // Otherwise, we need to convert it to a file system path.
+    const fsPath = uri.scheme === 'jarfile' ? path.basename(uri.fsPath) : uri.fsPath;
+
+    const toolOptions = ['-o', '-u']; // -o turns XML schema validation off. -u removes comment markup from pre-comments.
+    if (!includeExtendedModules) {
+        toolOptions.push('-r'); // -r restricts to current module only
+    }
+    toolOptions.push(path.basename(fsPath));
+
+    return runTool(
+        TlaTool.XMLExporter,
+        fsPath,
+        toolOptions,
+        [makeTlaLibraryJavaOpt()],
+        addRetCodeHandler
+    );
+}
+
+export function buildTexOptions(
+    tlaFilePath: string,
+    shadeComments: boolean,
+    commentColor: number,
+    numberLines: boolean,
+    noPcalShade: boolean,
+    latexCommand?: string): string[] {
+    const toolArgs = [path.basename(tlaFilePath)];
+
+    if (latexCommand) {
+        toolArgs.unshift('-latexCommand', latexCommand);
+    }
+
+    if (shadeComments) {
+        toolArgs.unshift('-nops',
+            '-shade',
+            '-grayLevel',
+            commentColor.toString());
+    }
+
+    if (numberLines) {
+        toolArgs.unshift('-number');
+    }
+
+    if (noPcalShade) {
+        toolArgs.unshift('-noPcalShade');
+    }
+    return toolArgs;
+}
+
+export async function runTex(tlaFilePath: string, latexCommand?: string): Promise<ToolProcessInfo> {
+    const shadeComments = vscode.workspace.getConfiguration().get<boolean>(CFG_TLA_PDF_COMMENTS_SHADE, true);
+    const commentColor = vscode.workspace.getConfiguration().get<number>(CFG_TLA_PDF_COMMENTS_SHADE_COLOR, 0.85);
+    const numberLines = vscode.workspace.getConfiguration().get<boolean>(CFG_TLA_PDF_NUMBER_LINES, false);
+    const noPcalShade = vscode.workspace.getConfiguration().get<boolean>(CFG_TLA_PDF_NO_PCAL_SHADE, false);
+
+    const options = buildTexOptions(tlaFilePath, shadeComments, commentColor, numberLines, noPcalShade, latexCommand);
+
     return runTool(
         TlaTool.TEX,
         tlaFilePath,
-        [ path.basename(tlaFilePath) ],
+        options,
         []
     );
 }
@@ -113,7 +204,7 @@ export async function runReplTerminal(): Promise<void> {
     const javaPath = await obtainJavaPath();
     const args = buildJavaOptions(getConfigOptions(CFG_JAVA_OPTIONS), toolsJarPath);
     args.push(TlaTool.REPL);
-    vscode.window.createTerminal({shellPath: javaPath, shellArgs: args}).show();
+    vscode.window.createTerminal({ shellPath: javaPath, shellArgs: args }).show();
 }
 
 export async function runTlc(
@@ -121,6 +212,7 @@ export async function runTlc(
     cfgFilePath: string,
     showOptionsPrompt: boolean,
     extraOpts: string[] = [],
+    extraJavaOpts: string[] = []
 ): Promise<ToolProcessInfo | undefined> {
     const promptedOptions = await getTlcOptions(showOptionsPrompt);
     if (promptedOptions === undefined) {
@@ -128,7 +220,7 @@ export async function runTlc(
         return undefined;
     }
     const customOptions = extraOpts.concat(promptedOptions);
-    const javaOptions = [ makeTlaLibraryJavaOpt() ];
+    const javaOptions = [makeTlaLibraryJavaOpt()];
     const shareStats = vscode.workspace.getConfiguration().get<ShareOption>(CFG_TLC_STATISTICS_TYPE);
     if (shareStats !== ShareOption.DoNotShare) {
         javaOptions.push('-Dtlc2.TLC.ide=vscode');
@@ -136,8 +228,8 @@ export async function runTlc(
     return runTool(
         TlaTool.TLC,
         tlaFilePath,
-        buildTlcOptions(tlaFilePath, cfgFilePath, customOptions),
-        javaOptions
+        await buildTlcOptions(tlaFilePath, cfgFilePath, customOptions),
+        javaOptions.concat(extraJavaOpts)
     );
 }
 
@@ -145,23 +237,51 @@ async function runTool(
     toolName: string,
     filePath: string,
     toolOptions: string[],
-    javaOptions: string[]
+    javaOptions: string[],
+    addRetCodeHandler: boolean = true
 ): Promise<ToolProcessInfo> {
+    // log the arugments:
+    //console.log(toolName + ': ' + filePath + ' ' + toolOptions.join(' ') + ' ' + javaOptions.join(' '));
     const javaPath = await obtainJavaPath();
     // TODO: Merge cfgOptions with javaOptions to avoid complete overrides.
     const cfgOptions = getConfigOptions(CFG_JAVA_OPTIONS);
     const args = buildJavaOptions(cfgOptions, toolsJarPath).concat(javaOptions);
     args.push(toolName);
     toolOptions.forEach(opt => args.push(opt));
-    const proc = spawn(javaPath, args, { cwd: path.dirname(filePath) });
-    addReturnCodeHandler(proc, toolName);
-    return new ToolProcessInfo(buildCommandLine(javaPath, args), proc);
+    return await new Promise<ToolProcessInfo>((resolve, reject) => {
+        const proc = spawn(javaPath, args, { cwd: path.dirname(filePath) });
+
+        const cleanup = () => {
+            proc.removeListener('error', onError);
+            proc.removeListener('spawn', onSpawn);
+        };
+
+        const onError = (err: Error) => {
+            cleanup();
+            reject(new ToolingError(`Failed to launch ${toolName} using "${javaPath}": ${err.message}`));
+        };
+
+        const onSpawn = () => {
+            cleanup();
+            if (addRetCodeHandler) {
+                addReturnCodeHandler(proc, toolName);
+            }
+            resolve(new ToolProcessInfo(buildCommandLine(javaPath, args), proc));
+        };
+
+        proc.once('error', onError);
+        proc.once('spawn', onSpawn);
+    });
 }
 
 export function moduleSearchPaths(): string[] {
+    // In the Java ecosystem, paths often use the jar:file:... scheme. However, many non-Java environments—such as
+    // JavaScript/TypeScript—do not handle this scheme correctly. To avoid compatibility issues, we use the
+    // jarfile:... scheme instead, even though tools like TLC/SANY still emit jar:file:... in places such as their
+    // startup banners.
     return [
-        'jar:file:' + toolsJarPath + '!' + TLA_TOOLS_STANDARD_MODULES,
-        'jar:file:' + cmodsJarPath + '!' + '/'
+        'jarfile:' + toolsJarPath + '!' + TLA_TOOLS_STANDARD_MODULES,
+        'jarfile:' + cmodsJarPath + '!' + '/'
     ];
 }
 
@@ -195,16 +315,60 @@ async function obtainJavaPath(): Promise<string> {
  * Builds path to the Java executable based on the configuration.
  */
 function buildJavaPath(): string {
-    let javaPath = javaCmd;
     const javaHome = vscode.workspace.getConfiguration().get<string>(CFG_JAVA_HOME);
     if (javaHome) {
-        const homeUri = pathToUri(javaHome);
-        javaPath = homeUri.fsPath + path.sep + 'bin' + path.sep + javaCmd;
-        if (!fs.existsSync(javaPath)) {
-            throw new ToolingError('Java executable not found. Check the Java Home setting.');
+        const javaExec = buildJavaPathFromHome(javaHome);
+        if (!javaExec) {
+            throw new ToolingError(`Java executable not found in "${javaHome}". Check the Java Home setting.`);
+        }
+        return javaExec;
+    }
+
+    const envHomes = collectJavaHomesFromEnv();
+    for (const envHome of envHomes) {
+        const javaExec = buildJavaPathFromHome(envHome);
+        if (javaExec) {
+            return javaExec;
         }
     }
-    return javaPath;
+
+    // Fall back to resolving java from PATH
+    return javaCmd;
+}
+
+/**
+ * Builds a full path to the Java executable given a JAVA_HOME-like path.
+ * Returns undefined when the computed path does not exist.
+ */
+function buildJavaPathFromHome(javaHome: string): string | undefined {
+    const homeUri = pathToUri(javaHome);
+    const candidate = path.join(homeUri.fsPath, 'bin', javaCmd);
+    return fs.existsSync(candidate) ? candidate : undefined;
+}
+
+/**
+ * Collects possible Java home locations from environment variables commonly
+ * set on CI machines (including GitHub Actions on Windows).
+ */
+function collectJavaHomesFromEnv(): string[] {
+    const envVars = [
+        'JAVA_HOME',
+        'JDK_HOME',
+        'JAVA_HOME_21_X64',
+        'JAVA_HOME_17_X64',
+        'JAVA_HOME_11_X64',
+        'JAVA_HOME_8_X64'
+    ];
+    const seen = new Set<string>();
+    const homes: string[] = [];
+    envVars.forEach((name) => {
+        const val = process.env[name];
+        if (val && !seen.has(val)) {
+            homes.push(val);
+            seen.add(val);
+        }
+    });
+    return homes;
 }
 
 /**
@@ -225,16 +389,141 @@ export function buildConfigJavaOptions(): string[] {
 }
 
 /**
+ * Builds the trace file path for TLC dump with structured filename.
+ * Pattern: {modelName}_trace_T{timestamp}_F{fp}_W{workers}_M{mode}.tlc
+ */
+async function buildTraceFilePath(
+    cfgFilePath: string,
+    customOptions: string[],
+    fpValue: number | undefined
+): Promise<string> {
+    const modelName = path.parse(cfgFilePath).name;
+    const traceDir = path.dirname(cfgFilePath);
+
+    // Try to create the trace directory if it doesn't exist
+    // Using recursive: true creates parent directories and doesn't fail if already exists
+    try {
+        await fsp.mkdir(traceDir, { recursive: true });
+    } catch (err) {
+        // Silently ignore directory creation errors - TLC will report if it can't write the trace
+        console.debug(`Could not create trace directory: ${err}`);
+    }
+
+    // Extract parameters from options
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').substring(0, 19);
+    const fp = fpValue !== undefined ? fpValue : 0;
+
+    // Extract workers from options (default to 1 if not present)
+    const workersIndex = customOptions.indexOf('-workers');
+    const workers = (workersIndex >= 0 && workersIndex < customOptions.length - 1)
+        ? customOptions[workersIndex + 1]
+        : '1';
+
+    // Mode is always 'bfs' for non-simulation mode
+    const mode = 'bfs';
+
+    // Build filename: {modelName}_trace_T{timestamp}_F{fp}_W{workers}_M{mode}.tlc
+    const traceFileName = `${modelName}_trace_T${timestamp}_F${fp}_W${workers}_M${mode}.tlc`;
+    const traceFilePath = path.join(traceDir, traceFileName);
+
+    return traceFilePath;
+}
+
+/**
+ * Finds the latest trace file for a given TLA+ specification.
+ * Trace files are stored alongside the model config and follow the naming pattern:
+ * {modelName}_trace_T{timestamp}_F{fp}_W{workers}_M{mode}.tlc
+ * 
+ * @param tlaFilePath Path to the TLA+ specification file
+ * @returns Path to the latest trace file, or undefined if none exists
+ */
+export async function findLatestTraceFile(
+    tlaFilePath: string,
+    cfgFilePath?: string
+): Promise<string | undefined> {
+    const modelName = cfgFilePath ? path.parse(cfgFilePath).name : path.basename(tlaFilePath, '.tla');
+    const traceDir = cfgFilePath ? path.dirname(cfgFilePath) : path.join(path.dirname(tlaFilePath), '.vscode', 'tlc');
+    
+    try {
+        const files = await fsp.readdir(traceDir);
+        // Match files with pattern: {modelName}_trace_T{timestamp}_F{fp}_W{workers}_Mbfs.tlc
+        // Timestamp format YYYY-MM-DD_HH-MM-SS comes from buildTraceFilePath()
+        const tracePattern = new RegExp(`^${modelName}_trace_T(\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}-\\d{2})_F\\d+_W\\d+_Mbfs\\.tlc$`);
+        const traceFiles = files
+            .map(file => ({ file, match: file.match(tracePattern) }))
+            .filter(({ match }) => match !== null)
+            .sort((a, b) => {
+                // Sort by timestamp (captured in group 1) - newest first
+                const timestampA = a.match![1];
+                const timestampB = b.match![1];
+                return timestampB.localeCompare(timestampA);
+            });
+        
+        if (traceFiles.length === 0) {
+            return undefined;
+        }
+        
+        return path.join(traceDir, traceFiles[0].file);
+    } catch (err) {
+        // Directory doesn't exist or other error - return undefined
+        console.debug(`Could not find trace files: ${err}`);
+        return undefined;
+    }
+}
+
+/**
+ * Extracts the fingerprint index from a trace file name.
+ * Trace files follow the naming pattern: {specName}_trace_T{timestamp}_F{fp}_W{workers}_M{mode}.tlc
+ *
+ * @param traceFilePath Path to the trace file
+ * @returns The fingerprint index, or undefined if it cannot be extracted
+ */
+export function extractFingerprintFromTrace(traceFilePath: string): number | undefined {
+    const fileName = path.basename(traceFilePath);
+    // Match the pattern _F{number}_
+    const fpMatch = fileName.match(/_F(\d+)_/);
+    if (fpMatch && fpMatch[1]) {
+        return parseInt(fpMatch[1], 10);
+    }
+    return undefined;
+}
+
+/**
  * Builds an array of options to pass to the TLC tool.
  */
-export function buildTlcOptions(tlaFilePath: string, cfgFilePath: string, customOptions: string[]): string[] {
+export async function buildTlcOptions(tlaFilePath: string, cfgFilePath: string, customOptions: string[]): Promise<string[]> {
     const custOpts = customOptions.map((opt) => {
         return opt
-            .replace(VAR_TLC_SPEC_NAME, path.basename(tlaFilePath, '.tla'))
-            .replace(VAR_TLC_MODEL_NAME, path.basename(cfgFilePath, '.cfg'));
+            .replace(VAR_TLC_SPEC_NAME, path.parse(tlaFilePath).name)
+            .replace(VAR_TLC_MODEL_NAME, path.parse(cfgFilePath).name);
     });
     const opts = [path.basename(tlaFilePath), '-tool', '-modelcheck'];
     addValueOrDefault('-config', cfgFilePath, custOpts, opts);
+    
+    // For BFS mode (not -simulate), always set -fp to a random value between 0 and 130
+    const isSimulateMode = custOpts.some(opt => opt.toLowerCase() === '-simulate');
+    const isLoadTrace = custOpts.some(opt => opt.toLowerCase() === '-loadtrace');
+    let fpValue: number | undefined;
+    
+    if (!isSimulateMode) {
+        // Check if -fp is already present in custom options
+        const fpIndex = custOpts.indexOf('-fp');
+        if (fpIndex === -1) {
+            // Generate random value between 0 and 130 (inclusive)
+            fpValue = Math.floor(Math.random() * 131);
+            opts.push('-fp', String(fpValue));
+        } else if (fpIndex < custOpts.length - 1) {
+            // Extract the fp value from custom options
+            fpValue = parseInt(custOpts[fpIndex + 1], 10);
+        }
+    }
+    
+    // Add -dumptrace for BFS mode (not simulation) when not loading a trace
+    if (!isSimulateMode && !isLoadTrace) {
+        const traceFilePath = await buildTraceFilePath(cfgFilePath, custOpts, fpValue);
+        opts.push('-dumptrace', 'tlc', traceFilePath);
+    }
+    
     return opts.concat(custOpts);
 }
 
@@ -243,6 +532,7 @@ export function buildTlcOptions(tlaFilePath: string, cfgFilePath: string, custom
  */
 export function buildPlusCalOptions(tlaFilePath: string, customOptions: string[]): string[] {
     const opts = customOptions.slice(0);
+    opts.push(TLA_TOOLS_PLUSCAL_PARAM_SKIP_CFG_CREATION);
     opts.push(path.basename(tlaFilePath));
     return opts;
 }
@@ -268,7 +558,14 @@ export function splitArguments(str: string): string[] {
 async function checkJavaVersion(javaPath: string) {
     const proc = spawn(javaPath, ['-version']);
     const parser = new JavaVersionParser(proc.stderr);
-    const ver = await parser.readAll();
+    const ver = await Promise.race([
+        parser.readAll(),
+        new Promise<JavaVersion>((_, reject) => {
+            proc.once('error', (err) => {
+                reject(new ToolingError(`Failed to start Java at "${javaPath}": ${err.message}`));
+            });
+        })
+    ]);
     if (ver.version === JavaVersion.UNKNOWN_VERSION) {
         ver.fullOutput.forEach(line => console.debug(line));
         throw new ToolingError('Error while obtaining Java version. Check the Java Home setting.');
@@ -317,7 +614,7 @@ function getConfigOptions(cfgName: string, defaultValue: string = ''): string[] 
         vscode.window
             .showWarningMessage(
                 `Both workspace and global configurations found for ${cfgName}. Only the workspace configuration `
-                    + 'will be used.',
+                + 'will be used.',
                 'ok',
                 'hide warnings',
                 'open settings')
@@ -346,7 +643,7 @@ function getConfigOptions(cfgName: string, defaultValue: string = ''): string[] 
 export async function getTlcOptions(showPrompt: boolean): Promise<string[] | undefined> {
     // -config is not shown as an option by default so the same options can be used without modification across
     // multiple modules.
-    const defaultOptions = '-coverage 1';
+    const defaultOptions = '-workers 1 -coverage 1';
     const prevConfig = getConfigOptions(CFG_TLC_OPTIONS, defaultOptions);
     const prevConfigString = prevConfig.join(' ');
 
@@ -383,7 +680,7 @@ export async function getTlcOptions(showPrompt: boolean): Promise<string[] | und
 }
 
 function buildCommandLine(programName: string, args: string[]): string {
-    const line = [ programName ];
+    const line = [programName];
     args
         .map(arg => arg.indexOf(' ') >= 0 ? '"' + arg + '"' : arg)
         .forEach(arg => line.push(arg));

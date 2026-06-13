@@ -1,9 +1,7 @@
 import { ChildProcess } from 'child_process';
-import { copyFile } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { Utils } from 'vscode-uri';
-import { LANG_TLAPLUS, LANG_TLAPLUS_CFG, exists, listFiles, replaceExtension } from '../common';
+import { LANG_TLAPLUS, LANG_TLAPLUS_CFG } from '../common';
 import { applyDCollection } from '../diagnostic';
 import { ModelCheckResult, ModelCheckResultSource, SpecFiles } from '../model/check';
 import { ToolOutputChannel } from '../outputChannels';
@@ -13,8 +11,14 @@ import {
     revealLastCheckResultView,
     updateCheckResultView
 } from '../panels/checkResultView';
+import { getDivergenceType } from '../parsers/sany';
 import { TlcModelCheckerStdoutParser } from '../parsers/tlc';
 import { runTlc, stopProcess } from '../tla2tools';
+import { parseSpec } from './parseModule';
+import { ModelResolveMode, resolveModelForUri } from './modelResolver';
+import { TlcCoverageDecorationProvider } from '../tlcCoverage';
+import { tlcTraceToPuml } from '../generators/tlcTraceToPuml';
+import { showSequenceDiagramFromPuml } from '../panels/sequenceDiagramView';
 
 export const CMD_CHECK_MODEL_RUN = 'tlaplus.model.check.run';
 export const CMD_CHECK_MODEL_RUN_AGAIN = 'tlaplus.model.check.runAgain';
@@ -26,15 +30,28 @@ export const CTX_TLC_RUNNING = 'tlaplus.tlc.isRunning';
 export const CTX_TLC_CAN_RUN_AGAIN = 'tlaplus.tlc.canRunAgain';
 
 const CFG_CREATE_OUT_FILES = 'tlaplus.tlc.modelChecker.createOutFiles';
-const TEMPLATE_CFG_PATH = path.resolve(__dirname, '../tools/template.cfg');
-
+const CFG_SEQ_DIAGRAM_TRACE_VAR = 'tlaplus.tlc.sequenceDiagram.traceVariable';
+const CONTINUE_MODEL_CHECKING = 'Continue Model-Checking';
+const ABORT_MODEL_CHECKING = 'Abort Model-Checking';
+const WARN_DIVERGENCE_SUFFIX =
+    'To permanently disable this warning, adjust the chksum conjuncts on the '
+    + '\\* BEGIN TRANSLATION line(s).\n\n'
+    + 'Would you like to abort model-checking?';
 let checkProcess: ChildProcess | undefined;
 let lastCheckFiles: SpecFiles | undefined;
+let coverageProvider: TlcCoverageDecorationProvider | undefined;
 const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
-const outChannel = new ToolOutputChannel('TLC', mapTlcOutputLine);
+export const outChannel = new ToolOutputChannel('TLC', mapTlcOutputLine);
 
 class CheckResultHolder {
     checkResult: ModelCheckResult | undefined;
+}
+
+/**
+ * Sets the coverage provider to be used for visualization.
+ */
+export function setCoverageProvider(provider: TlcCoverageDecorationProvider): void {
+    coverageProvider = provider;
 }
 
 /**
@@ -50,11 +67,11 @@ export async function checkModel(
         return;
     }
 
-    const specFiles = await getSpecFiles(uri, false);
+    const specFiles = await getSpecFiles(uri, true);
     if (!specFiles) {
         return;
     }
-    doCheckModel(specFiles, true, extContext, diagnostic, true);
+    await doCheckModel(specFiles, true, extContext, diagnostic, true);
 }
 
 export async function runLastCheckAgain(
@@ -68,7 +85,7 @@ export async function runLastCheckAgain(
     if (!canRunTlc(extContext)) {
         return;
     }
-    doCheckModel(lastCheckFiles, true, extContext, diagnostic, false);
+    await doCheckModel(lastCheckFiles, true, extContext, diagnostic, false);
 }
 
 export async function checkModelCustom(
@@ -80,27 +97,16 @@ export async function checkModelCustom(
         return;
     }
     const doc = editor.document;
-    if (doc.languageId !== LANG_TLAPLUS) {
-        vscode.window.showWarningMessage('File in the active editor is not a .tla, it cannot be checked as a model');
+    if (doc.languageId !== LANG_TLAPLUS && doc.languageId !== LANG_TLAPLUS_CFG) {
+        vscode.window.showWarningMessage(
+            'File in the active editor is not a .tla or .cfg, it cannot be checked as a model');
         return;
     }
-    // Accept .tla files here because TLC configs and TLA+ modules can share the same file:
-    // https://github.com/alygin/vscode-tlaplus/issues/220
-    const configFiles = await listFiles(path.dirname(doc.uri.fsPath),
-        (fName) => fName.endsWith('.cfg') || fName.endsWith('.tla'));
-    configFiles.sort();
-    const cfgFileName = await vscode.window.showQuickPick(
-        configFiles,
-        { canPickMany: false, placeHolder: 'Select a model config file', matchOnDetail: true }
-    );
-    if (!cfgFileName || cfgFileName.length === 0) {
+    const specFiles = await getSpecFiles(doc.uri, true, true, 'customPick');
+    if (!specFiles) {
         return;
     }
-    const specFiles = new SpecFiles(
-        doc.uri.fsPath,
-        path.join(path.dirname(doc.uri.fsPath), cfgFileName)
-    );
-    doCheckModel(specFiles, true, extContext, diagnostic, true);
+    await doCheckModel(specFiles, true, extContext, diagnostic, true);
 }
 
 /**
@@ -176,15 +182,21 @@ export async function doCheckModel(
     debuggerPortCallback?: (port?: number) => void
 ): Promise<ModelCheckResult | undefined> {
     try {
+        // Check for PlusCal/TLA+ divergence before running TLC
+        if (!await checkDivergenceBeforeModelCheck(specFiles.tlaFilePath)) {
+            return undefined;
+        }
+        const procInfo = await runTlc(
+            specFiles.tlaFilePath, specFiles.cfgFilePath, showOptionsPrompt, extraOpts);
+        if (procInfo === undefined) {
+            // Command cancelled by user, make sure UI state is reset
+            vscode.commands.executeCommand('setContext', CTX_TLC_CAN_RUN_AGAIN, !!lastCheckFiles);
+            updateStatusBarItem(false, lastCheckFiles);
+            return undefined;
+        }
         lastCheckFiles = specFiles;
         vscode.commands.executeCommand('setContext', CTX_TLC_CAN_RUN_AGAIN, true);
         updateStatusBarItem(true, specFiles);
-        const procInfo = await runTlc(
-            specFiles.tlaFilePath, path.basename(specFiles.cfgFilePath), showOptionsPrompt, extraOpts);
-        if (procInfo === undefined) {
-            // Command cancelled by user
-            return undefined;
-        }
         outChannel.bindTo(procInfo);
         checkProcess = procInfo.process;
         checkProcess.on('close', () => {
@@ -192,7 +204,7 @@ export async function doCheckModel(
             updateStatusBarItem(false, lastCheckFiles);
         });
         if (showCheckResultView) {
-            attachFileSaver(specFiles.tlaFilePath, checkProcess);
+            attachFileSaver(specFiles, checkProcess);
             revealEmptyCheckResultView(extContext);
         }
         const resultHolder = new CheckResultHolder();
@@ -201,7 +213,25 @@ export async function doCheckModel(
             if (showCheckResultView) {
                 updateCheckResultView(checkResult);
             }
+
+            // Update coverage visualization
+            if (coverageProvider && checkResult.coverageStat.length > 0) {
+                // Get total distinct states from the last entry in initialStatesStat
+                let totalDistinctStates = 0;
+                if (checkResult.initialStatesStat.length > 0) {
+                    const lastStat = checkResult.initialStatesStat[checkResult.initialStatesStat.length - 1];
+                    totalDistinctStates = lastStat.distinct;
+                }
+                coverageProvider.updateCoverage(checkResult.coverageStat, totalDistinctStates);
+            }
         };
+        // Accumulate raw stdout for sequence-diagram generation
+        const rawChunks: string[] = [];
+        if (checkProcess.stdout) {
+            checkProcess.stdout.on('data', (chunk: Buffer | string) => {
+                rawChunks.push(String(chunk));
+            });
+        }
         const stdoutParser = new TlcModelCheckerStdoutParser(
             ModelCheckResultSource.Process,
             checkProcess.stdout,
@@ -212,6 +242,8 @@ export async function doCheckModel(
         );
         const dCol = await stdoutParser.readAll();
         applyDCollection(dCol, diagnostic);
+        // Auto-generate PlantUML sequence diagram from TLC error trace
+        tryGenerateSequenceDiagram(rawChunks.join(''), specFiles, extContext);
         return resultHolder.checkResult;
     } catch (err) {
         statusBarItem.hide();
@@ -220,10 +252,10 @@ export async function doCheckModel(
     return undefined;
 }
 
-function attachFileSaver(tlaFilePath: string, proc: ChildProcess) {
+function attachFileSaver(specFiles: SpecFiles, proc: ChildProcess) {
     const createOutFiles = vscode.workspace.getConfiguration().get<boolean>(CFG_CREATE_OUT_FILES);
     if (typeof(createOutFiles) === 'undefined' || createOutFiles) {
-        const outFilePath = replaceExtension(tlaFilePath, 'out');
+        const outFilePath = path.join(specFiles.outputDir, `${specFiles.modelName}.out`);
         saveStreamToFile(proc.stdout, outFilePath);
     }
 }
@@ -231,110 +263,132 @@ function attachFileSaver(tlaFilePath: string, proc: ChildProcess) {
 /**
  * Finds all files that needed to run model check.
  */
-export async function getSpecFiles(fileUri: vscode.Uri, warn = true, prefix = 'MC'): Promise<SpecFiles | undefined> {
-    let specFiles;
-
-    // a) Check the given input if it exists.
-    specFiles = await checkSpecFiles(fileUri, false);
-    if (specFiles) {
-        return specFiles;
+export async function getSpecFiles(
+    fileUri: vscode.Uri,
+    warn = true,
+    interactive = true,
+    mode: ModelResolveMode = 'adjacent'
+): Promise<SpecFiles | undefined> {
+    const resolved = await resolveModelForUri(fileUri, warn, interactive, mode);
+    if (!resolved) {
+        return undefined;
     }
-    // b) Check alternatives:
-    // Unless the given filePath already starts with 'MC', prepend MC to the name
-    // and check if it exists. If yes, it becomes the spec file.  If not, fall back
-    // to the original file.  The assumptions is that a user usually has  Spec.tla
-    // open in the editor and doesn't want to switch to  MC.tla  before model-checking.
-    // TODO: Ideally, we wouldn't just check filenames here but check the parse result
-    // TODO: if the module in  MCSpec.tla  actually extends the module in  Spec.
-    const b = Utils.basename(fileUri);
-    if (!b.startsWith(prefix) && !b.endsWith('.cfg')) {
-        const str = fileUri.toString();
-        const n = str.substr(0, str.lastIndexOf(b)) + prefix + b;
-        const filePath = vscode.Uri.parse(n).fsPath;
-        specFiles = new SpecFiles(filePath, replaceExtension(filePath, 'cfg'));
-        // Here, we make sure that the .cfg *and* the .tla exist.
-        let canRun = true;
-        canRun = await checkModelExists(specFiles.cfgFilePath, warn);
-        canRun = canRun && await checkModuleExists(specFiles.tlaFilePath, warn);
-        if (canRun) {
-            return specFiles;
-        }
-    }
-    // c) Deliberately trigger the warning dialog by checking the given input again
-    // knowing that it doesn't exist.
-    return await checkSpecFiles(fileUri, warn);
-}
-
-async function checkSpecFiles(fileUri: vscode.Uri, warn = true): Promise<SpecFiles | undefined> {
-    const filePath = fileUri.fsPath;
-    let specFiles;
-    let canRun = true;
-    if (filePath.endsWith('.cfg')) {
-        specFiles = new SpecFiles(replaceExtension(filePath, 'tla'), filePath);
-        canRun = await checkModuleExists(specFiles.tlaFilePath, warn);
-    } else if (filePath.endsWith('.tla')) {
-        specFiles = new SpecFiles(filePath, replaceExtension(filePath, 'cfg'));
-        canRun = await checkModelExists(specFiles.cfgFilePath, warn);
-    }
-    return canRun ? specFiles : undefined;
-}
-
-async function checkModuleExists(modulePath: string, warn = true): Promise<boolean> {
-    const moduleExists = await exists(modulePath);
-    if (!moduleExists && warn) {
-        const moduleFile = path.basename(modulePath);
-        vscode.window.showWarningMessage(`Corresponding TLA+ module file ${moduleFile} doesn't exist.`);
-    }
-    return moduleExists;
-}
-
-async function checkModelExists(cfgPath: string, warn = true): Promise<boolean> {
-    const cfgExists = await exists(cfgPath);
-    if (!cfgExists && warn) {
-        showConfigAbsenceWarning(cfgPath);
-    }
-    return cfgExists;
+    return new SpecFiles(
+        resolved.tlaPath,
+        resolved.cfgPath,
+        resolved.modelName,
+        resolved.outputDir
+    );
 }
 
 function updateStatusBarItem(active: boolean, specFiles: SpecFiles | undefined) {
     statusBarItem.text = 'TLC' + (active ?
-        (specFiles === undefined ? '' : ' (' + specFiles.tlaFileName + '/' + specFiles.cfgFileName + ')')
+        (specFiles === undefined ? '' : ` (Model: ${specFiles.modelName})`)
         + ' $(gear~spin)' : '');
     statusBarItem.tooltip = 'TLA+ model checking' + (active ?
-        (specFiles === undefined ? '' : ' of ' + specFiles.tlaFileName + '/' + specFiles.cfgFileName)
+        (specFiles === undefined ? '' : ` of model ${specFiles.modelName}`)
         + ' is running' : ' result');
     statusBarItem.command = CMD_CHECK_MODEL_DISPLAY;
     statusBarItem.show();
     vscode.commands.executeCommand('setContext', CTX_TLC_RUNNING, active);
 }
 
-function showConfigAbsenceWarning(cfgPath: string) {
-    const fileName = path.basename(cfgPath);
-    const createOption = 'Create model file';
-    vscode.window.showWarningMessage(`Model file ${fileName} doesn't exist. Cannot check model.`, createOption)
-        .then((option) => {
-            if (option === createOption) {
-                createModelFile(cfgPath);
-            }
-        });
-}
 
-async function createModelFile(cfgPath: string) {
-    copyFile(TEMPLATE_CFG_PATH, cfgPath, (err) => {
-        if (err) {
-            console.warn(`Error creating config file: ${err}`);
-            vscode.window.showWarningMessage(`Cannot create model file: ${err}`);
-            return;
-        }
-        vscode.workspace.openTextDocument(cfgPath)
-            .then(doc => vscode.window.showTextDocument(doc));
-    });
-}
-
-function mapTlcOutputLine(line: string): string | undefined {
+export function mapTlcOutputLine(line: string): string | undefined {
     if (line === '') {
         return line;
     }
     const cleanLine = line.replace(/@!@!@(START|END)MSG \d+(:\d+)? @!@!@/g, '');
     return cleanLine === '' ? undefined : cleanLine;
+}
+
+/**
+ * Attempts to generate a PlantUML sequence diagram from raw TLC output.
+ * Errors are logged to the TLC output channel, never thrown.
+ */
+function tryGenerateSequenceDiagram(
+    rawOutput: string,
+    specFiles: SpecFiles,
+    extContext: vscode.ExtensionContext,
+): void {
+    try {
+        const traceVar = vscode.workspace.getConfiguration()
+            .get<string>(CFG_SEQ_DIAGRAM_TRACE_VAR) ?? '_seqDiagramTrace';
+        const puml = tlcTraceToPuml(rawOutput, {
+            traceVariable: traceVar,
+            title: specFiles.modelName,
+        });
+        if (puml) {
+            showSequenceDiagramFromPuml(puml, extContext, specFiles.modelName)
+                .catch(err => {
+                    outChannel.appendLine(`[Sequence Diagram] Failed to open editor: ${err}`);
+                });
+        }
+    } catch (err) {
+        outChannel.appendLine(`[Sequence Diagram] Failed to generate: ${err}`);
+    }
+}
+
+function formatModuleList(names: string[]): string {
+    if (names.length === 1) {
+        return `module ${names[0]}`;
+    }
+    return `modules ${names.join(', ')}`;
+}
+
+/**
+ * Checks for PlusCal/TLA+ divergence before model checking.
+ * Returns true if model checking should proceed, false if the user aborted.
+ * Fails open — if the check itself errors, model checking proceeds.
+ */
+async function checkDivergenceBeforeModelCheck(tlaFilePath: string): Promise<boolean> {
+    try {
+        const sanyData = await parseSpec(vscode.Uri.file(tlaFilePath));
+        const divergence = getDivergenceType(sanyData);
+        if (divergence.size === 0) {
+            return true;
+        }
+        // Group modules by divergence type so we can produce one line per type.
+        const pcalModules: string[] = [];
+        const tlaModules: string[] = [];
+        const bothModules: string[] = [];
+        for (const [name, modType] of divergence) {
+            switch (modType) {
+                case 'pcal': pcalModules.push(name); break;
+                case 'tla': tlaModules.push(name); break;
+                case 'both': bothModules.push(name); break;
+            }
+        }
+        const lines: string[] = [];
+        if (pcalModules.length > 0) {
+            lines.push(`The PlusCal algorithm in ${formatModuleList(pcalModules)} has changed since its last `
+                + 'translation (chksum(pcal) mismatch).');
+        }
+        if (tlaModules.length > 0) {
+            lines.push(`The TLA+ translation in ${formatModuleList(tlaModules)} has changed since its last `
+                + 'translation (chksum(tla) mismatch).');
+        }
+        if (bothModules.length > 0) {
+            lines.push(`The PlusCal algorithm and its translation in ${formatModuleList(bothModules)} have been `
+                + 'modified since the last translation (chksums mismatch).');
+        }
+        const hasNonTlaOnly = pcalModules.length > 0 || bothModules.length > 0;
+        const message = lines.join('\n\n') + '\n\n' + WARN_DIVERGENCE_SUFFIX;
+        // TLA+-only divergence (Case 3) uses an information dialog to match the
+        // "transient/easily-ignored" intent.  Cases 2 & 4 use a warning dialog.
+        const defaultToContinue = !hasNonTlaOnly;
+        const buttons: string[] = defaultToContinue
+            ? [CONTINUE_MODEL_CHECKING, ABORT_MODEL_CHECKING]
+            : [ABORT_MODEL_CHECKING, CONTINUE_MODEL_CHECKING];
+        const showMessage = defaultToContinue
+            ? vscode.window.showInformationMessage
+            : vscode.window.showWarningMessage;
+        const choice = await showMessage(message, ...buttons);
+        if (choice === undefined) {
+            return defaultToContinue;
+        }
+        return choice === CONTINUE_MODEL_CHECKING;
+    } catch {
+        return true;
+    }
 }

@@ -17,11 +17,17 @@ export interface TlapsProofObligationResult {
     obligation: string | null; // Non-null, if prover failed.
 }
 
+export interface TlapsProofObligationNote {
+    level: 'info' | 'warning' | 'error';
+    text: string;
+}
+
 export interface TlapsProofObligationState {
     role: string;
     range: Range;
     status: string;
     normalized: string;
+    notes?: TlapsProofObligationNote[];
     results: TlapsProofObligationResult[];
 }
 
@@ -31,4 +37,8 @@ export interface TlapsProofStepDetails {
     location: Location;
     obligations: TlapsProofObligationState[];
     sub_count: CountByStepStatus;
+}
+
+export interface TlapsConfigChanged {
+    enabled: boolean;
 }

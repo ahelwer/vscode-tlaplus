@@ -223,7 +223,7 @@ export const TLC_COVERAGE_END = registerCode(2202, TlcCodeType.Ignore);
 export const TLC_CHECKPOINT_RECOVER_END_DFID = registerCode(2203, TlcCodeType.Ignore);
 export const TLC_PROGRESS_START_STATS_DFID = registerCode(2205, TlcCodeType.Ignore);
 export const TLC_PROGRESS_STATS_DFID = registerCode(2206, TlcCodeType.Ignore);
-export const TLC_PROGRESS_SIMU = registerCode(2209, TlcCodeType.Ignore);
+export const TLC_PROGRESS_SIMU = registerCode(2209, TlcCodeType.Info);
 export const TLC_FP_COMPLETED = registerCode(2211, TlcCodeType.Ignore);
 
 export const TLC_LIVE_IMPLIED = registerCode(2212, TlcCodeType.Ignore);
@@ -234,6 +234,11 @@ export const TLC_LIVE_STATE_PREDICATE_NON_BOOL = registerCode(2250, TlcCodeType.
 export const TLC_LIVE_CANNOT_EVAL_FORMULA = registerCode(2251, TlcCodeType.Error);
 export const TLC_LIVE_ENCOUNTERED_NONBOOL_PREDICATE = registerCode(2252, TlcCodeType.Error);
 export const TLC_LIVE_FORMULA_TAUTOLOGY = registerCode(2253, TlcCodeType.Error);
+export const TLC_LIVE_FORMULA_STATE_LEVEL = registerCode(2255, TlcCodeType.Warning);
+export const TLC_CONFIG_NO_SPEC_BUT_PROPERTY = registerCode(2257, TlcCodeType.Warning);
+export const TLC_LIVE_FORMULA_AND_FAIRNESS_TAUTOLOGY = registerCode(2258, TlcCodeType.Warning);
+export const TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY = registerCode(2259, TlcCodeType.Warning);
+export const TLC_INVARIANT_CONSTANT_LEVEL = registerCode(2149, TlcCodeType.Warning);
 
 export const TLC_EXPECTED_VALUE = registerCode(2215, TlcCodeType.Error);
 export const TLC_EXPECTED_EXPRESSION = registerCode(2246, TlcCodeType.Error);
@@ -254,6 +259,7 @@ export const TLC_COVERAGE_INIT = registerCode(2773, TlcCodeType.Info);
 export const TLC_COVERAGE_PROPERTY = registerCode(2774, TlcCodeType.Ignore);
 export const TLC_COVERAGE_END_OVERHEAD = registerCode(2777, TlcCodeType.Ignore);
 export const TLC_COVERAGE_CONSTRAINT = registerCode(2778, TlcCodeType.Ignore);
+export const TLC_COVERAGE_VAR = registerCode(2779, TlcCodeType.Ignore);
 
 // config file errors
 export const TLC_CONFIG_VALUE_NOT_ASSIGNED_TO_CONSTANT_PARAM = registerCode(2222, TlcCodeType.Error);
@@ -278,6 +284,9 @@ export const TLC_CANT_HANDLE_SUBSCRIPT = registerCode(2238, TlcCodeType.Error);
 export const TLC_CANT_HANDLE_CONJUNCT = registerCode(2239, TlcCodeType.Error);
 export const TLC_CANT_HANDLE_TOO_MANY_NEXT_STATE_RELS = registerCode(2240, TlcCodeType.Error);
 export const TLC_CONFIG_PROPERTY_NOT_CORRECTLY_DEFINED = registerCode(2241, TlcCodeType.Error);
+export const TLC_CONFIG_PROPERTY_ACTION_LEVEL = registerCode(2272, TlcCodeType.Error);
+export const TLC_CONFIG_PROPERTY_ACTION_LEVEL_SQUARE_A_SUB_V = registerCode(2273, TlcCodeType.Error);
+export const TLC_CONFIG_PROPERTY_ACTION_LEVEL_ANGLE_A_SUB_V = registerCode(2274, TlcCodeType.Error);
 export const TLC_CONFIG_OP_ARITY_INCONSISTENT = registerCode(2242, TlcCodeType.Error);
 export const TLC_CONFIG_NO_STATE_TYPE = registerCode(2243, TlcCodeType.Error);
 export const TLC_CANT_HANDLE_REAL_NUMBERS = registerCode(2244, TlcCodeType.Error);

@@ -1,10 +1,126 @@
 import * as vscode from 'vscode';
 import { Module, TlaDocumentInfo, TlaDocumentInfos } from '../model/documentInfo';
+import { ToolOutputChannel } from '../outputChannels';
+import { runXMLExporter, ToolProcessInfo } from '../tla2tools';
+import { XMLParser } from 'fast-xml-parser';
 
 const COMMA_LEN = 1;
 export const ROOT_SYMBOL_NAME = '*';
 export const ROOT_CONTAINER_NAME = '';
 export const PLUS_CAL_DEFAULT_NAME = 'PlusCal algorithm';
+
+/**
+ * Extended SymbolInformation that includes TLA+ specific properties like level
+ */
+export class TlaSymbolInformation extends vscode.SymbolInformation {
+    /**
+     * Creates a new TlaSymbolInformation instance.
+     *
+     * @param name The name of the symbol
+     * @param kind The kind of symbol
+     * @param containerName The name of the symbol containing this symbol
+     * @param location The location of this symbol
+     * @param level The TLA+ level of this symbol (0 = constant, 1 = state, 2 = action, 3 = temporal)
+     */
+    constructor(
+        name: string,
+        kind: vscode.SymbolKind,
+        containerName: string,
+        location: vscode.Location,
+        public readonly preComment?: string,
+        public readonly level?: number
+    ) {
+        super(name, kind, containerName, location);
+    }
+
+    /**
+     * Custom JSON serialization to include TLA+ specific properties
+     */
+    toJSON(): any {
+        const result: any = {
+            name: this.name,
+            kind: this.kind,
+            containerName: this.containerName,
+            location: this.location
+        };
+
+        if (this.level !== undefined) {
+            result.level = this.level;
+        }
+
+        if (this.preComment !== undefined) {
+            result.preComment = this.preComment;
+        }
+
+        return result;
+    }
+}
+
+
+/**
+ * Represents a TLA+ symbol optimized for grouped serialization with compressed range format.
+ * URI and container name are factored out at the group level.
+ */
+export interface GroupedSymbol {
+    name: string;
+    kind: vscode.SymbolKind;
+    range: [number, number, number, number]; // [startLine, startChar, endLine, endChar]
+    preComment?: string;
+    level?: number;
+}
+
+/**
+ * Represents a group of symbols that share the same container name and URI
+ */
+export interface SymbolGroup {
+    containerName: string;
+    uri: vscode.Uri;
+    symbols: GroupedSymbol[];
+}
+
+/**
+ * Groups TlaSymbolInformation objects by their containerName and container's location.uri
+ * Removes the URI from individual symbols since it's factored out at the group level.
+ * @param symbols Array of TlaSymbolInformation objects to group
+ * @returns Array of SymbolGroup objects, each representing a unique container-URI combination
+ */
+export function groupSymbolsByContainer(symbols: TlaSymbolInformation[]): SymbolGroup[] {
+    // Use a Map with composite key to group symbols
+    const groupMap = new Map<string, SymbolGroup>();
+    
+    for (const symbol of symbols) {
+        // Create a composite key from containerName and URI
+        const key = `${symbol.containerName}|${symbol.location.uri.toString()}`;
+        
+        // Create grouped symbol (URI and container factored out at group level)
+        const groupedSymbol: GroupedSymbol = {
+            name: symbol.name,
+            kind: symbol.kind,
+            range: [
+                symbol.location.range.start.line,
+                symbol.location.range.start.character,
+                symbol.location.range.end.line,
+                symbol.location.range.end.character
+            ],
+            preComment: symbol.preComment,
+            level: symbol.level
+        };
+        
+        if (groupMap.has(key)) {
+            // Add symbol to existing group
+            groupMap.get(key)!.symbols.push(groupedSymbol);
+        } else {
+            // Create new group
+            groupMap.set(key, {
+                containerName: symbol.containerName,
+                uri: symbol.location.uri,
+                symbols: [groupedSymbol]
+            });
+        }
+    }
+    
+    return Array.from(groupMap.values());
+}
 
 enum SpecialSymbol {
     PlusCalEnd
@@ -91,17 +207,75 @@ class ParsingContext {
 }
 
 /**
+ * Provides TLA+ symbols from documents identified by URI.
+ * Converts fileUri into suitable parameters for the existing TlaDocumentSymbolsProvider
+ */
+export class TLADocumentSymbolProvider implements vscode.DocumentSymbolProvider {
+    private tlaDocSymbolsProvider: TlaDocumentSymbolsProvider;
+
+    constructor(
+        private readonly docInfos: TlaDocumentInfos
+    ) {
+        this.tlaDocSymbolsProvider = new TlaDocumentSymbolsProvider(docInfos);
+    }
+
+    async provideDocumentSymbols(
+        document: vscode.TextDocument,
+        token: vscode.CancellationToken,
+        includeExtendedModules?: boolean
+    ): Promise<vscode.SymbolInformation[] | vscode.DocumentSymbol[]> {
+        return await this.tlaDocSymbolsProvider.provideDocumentSymbols(document, token, includeExtendedModules);
+    }
+
+    /**
+     * Provides grouped TLA+ symbols from the given document.
+     * Groups symbols by their containerName and container's location.uri.
+     * @param document The document to extract symbols from
+     * @param token Cancellation token
+     * @param includeExtendedModules Whether to include symbols from extended modules
+     * @returns Promise that resolves to an array of SymbolGroup objects
+     */
+    async provideGroupedDocumentSymbols(
+        document: vscode.TextDocument,
+        token: vscode.CancellationToken,
+        includeExtendedModules?: boolean
+    ): Promise<SymbolGroup[]> {
+        return await this.tlaDocSymbolsProvider.provideGroupedDocumentSymbols(document, token, includeExtendedModules);
+    }
+}
+
+const sanyOutChannel = new ToolOutputChannel('SANY XML Exporter');
+
+/**
  * Provides TLA+ symbols from the given document.
  */
 export class TlaDocumentSymbolsProvider implements vscode.DocumentSymbolProvider {
     constructor(
         private readonly docInfos: TlaDocumentInfos
-    ) {}
+    ) { }
 
-    provideDocumentSymbols(
+    async provideDocumentSymbols(
         document: vscode.TextDocument,
-        token: vscode.CancellationToken
-    ): vscode.ProviderResult<vscode.SymbolInformation[] | vscode.DocumentSymbol[]> {
+        token: vscode.CancellationToken,
+        includeExtendedModules?: boolean
+    ): Promise<vscode.SymbolInformation[] | vscode.DocumentSymbol[]> {
+
+        let xmlExporterPromise: Promise<vscode.SymbolInformation[] | undefined> | undefined;
+        // Run the XML exporter in the background while regex parsing runs.
+        if (process.env.VSCODE_TEST !== 'true' && !document.isDirty) {
+            // Skip XML exporter when running in test environment
+            // Do not forcefully save the document if it is dirty because that may mess with
+            // other extensions or code actions that are triggered by saving.  However,
+            // there is no point in having SANY export XML if the document is not saved because
+            // the saved document might be completely different from the one in the editor.
+            xmlExporterPromise = this.runXmlExporter(document.uri, includeExtendedModules);
+        } else {
+            xmlExporterPromise = Promise.resolve(undefined);
+        }
+
+        // Extract the symbols from the document line by line based on regex matching.
+        // This doesn't rise to the level of what SANY does, but it works even if the
+        // document has parse errors (SANY doesn't handle parse errors).
         const context = new ParsingContext(document);
         let lastLine = undefined;
         for (let i = 0; i < document.lineCount; i++) {
@@ -122,6 +296,21 @@ export class TlaDocumentSymbolsProvider implements vscode.DocumentSymbolProvider
         for (const modCtx of context.modules) {
             symbols = symbols.concat(modCtx.symbols);
         }
+
+        // Wait for XML exporter to finish successfully.  If it fails, use the regex-based parsing result.
+        // If it succeeds, use the XML-based parsing result. We merge instead of replacing the regex-based
+        // parsing result to not lose PlusCal symbols.
+        try {
+            const xmlSymbols = await xmlExporterPromise;
+            if (xmlSymbols) {
+                symbols = this.merge(symbols, xmlSymbols);
+            }
+        } catch (error: unknown) {
+            // If XML exporter fails, just use regex-based parsing result
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            sanyOutChannel.appendLine(`XML exporter encountered an error: ${errorMessage}`);
+        }
+
         this.docInfos.set(document.uri, new TlaDocumentInfo(
             context.rootModule.convert(),
             context.plusCal?.convert(),
@@ -132,6 +321,257 @@ export class TlaDocumentSymbolsProvider implements vscode.DocumentSymbolProvider
             symbols = symbols.concat(context.plusCal.symbols);
         }
         return symbols;
+    }
+
+    /**
+     * Provides grouped TLA+ symbols from the given document.
+     * Groups symbols by their containerName and container's location.uri.
+     * @param document The document to extract symbols from
+     * @param token Cancellation token
+     * @param includeExtendedModules Whether to include symbols from extended modules
+     * @returns Promise that resolves to an array of SymbolGroup objects
+     */
+    async provideGroupedDocumentSymbols(
+        document: vscode.TextDocument,
+        token: vscode.CancellationToken,
+        includeExtendedModules?: boolean
+    ): Promise<SymbolGroup[]> {
+        // Get the regular symbols first
+        const symbols = await this.provideDocumentSymbols(document, token, includeExtendedModules);
+        
+        // Filter to only TlaSymbolInformation objects and group them
+        const tlaSymbols = symbols.filter((symbol): symbol is TlaSymbolInformation => 
+            symbol instanceof TlaSymbolInformation
+        );
+        
+        return groupSymbolsByContainer(tlaSymbols);
+    }
+
+    /**
+     * Runs the XML exporter on the document and returns a promise that resolves to the parsed symbols
+     */
+    private async runXmlExporter(
+        uri: vscode.Uri, includeExtendedModules?: boolean
+    ): Promise<vscode.SymbolInformation[] | undefined> {
+        try {
+            // Run XML exporter
+            const processInfo: ToolProcessInfo = await runXMLExporter(uri, false, includeExtendedModules);
+
+            // Collect output from merged stream
+            let stdoutData = '';
+
+            processInfo.mergedOutput.on('data', (data) => {
+                stdoutData += data.toString();
+            });
+
+            // Wait for process to complete
+            const exitCode = await new Promise<number>((resolve) => {
+                processInfo.process.on('close', (code) => {
+                    resolve(code ?? 1);
+                });
+            });
+
+            if (exitCode !== 0) {
+                sanyOutChannel.appendLine(`XML exporter failed with exit code ${exitCode}`);
+                return undefined;
+            }
+
+            // Parse XML directly from stdout
+            if (!stdoutData) {
+                sanyOutChannel.appendLine('XML exporter did not produce any output');
+                return undefined;
+            }
+
+            return this.parseXmlSymbols(stdoutData, uri);
+        } catch (error: unknown) {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            sanyOutChannel.appendLine(`Error running XML exporter: ${errorMessage}`);
+            return undefined;
+        }
+    }
+
+    /**
+     * Parse XML content produced by the XML exporter and convert it to vscode.SymbolInformation
+     */
+    private parseXmlSymbols(xmlContent: string, documentUri: vscode.Uri): vscode.SymbolInformation[] {
+        const symbols: vscode.SymbolInformation[] = [];
+
+        try {
+            // Parse XML using the fast-xml-parser library
+            const parser = new XMLParser({
+                ignoreAttributes: false,
+                attributeNamePrefix: '', // Keep attribute names as-is
+                isArray: (name) => ['entry', 'ModuleNodeRef', 'operands', 'params'].includes(name)
+            });
+
+            const xmlObj = parser.parse(xmlContent);
+            if (!xmlObj.modules) {
+                sanyOutChannel.appendLine('Invalid XML: missing modules element');
+                return symbols;
+            }
+
+            // Process all entries.
+            if (xmlObj.modules.context && xmlObj.modules.context.entry) {
+                // Process all entries and create symbols
+                for (const entry of xmlObj.modules.context.entry) {
+                    if (entry.UserDefinedOpKind) {
+                        // Process user-defined operators (functions)
+                        const opKind = entry.UserDefinedOpKind;
+                        const name = opKind.uniquename;
+
+                        if (name && opKind.location) {
+                            const location = opKind.location;
+                            const line = parseInt(location.line?.begin || '0') - 1;
+                            const col = parseInt(location.column?.begin || '0') - 1;
+                            const endLine = parseInt(location.line?.end || '0') - 1;
+                            const endCol = parseInt(location.column?.end || '0') - 1;
+                            const preComments = opKind['pre-comments'] || undefined;
+                            const level = parseInt(opKind.level);
+                            symbols.push(new TlaSymbolInformation(
+                                name,
+                                this.determineSymbolKind(level, parseInt(opKind.arity)),
+                                opKind.location.filename,
+                                new vscode.Location(
+                                    documentUri,
+                                    new vscode.Range(line, col, endLine, endCol)
+                                ),
+                                preComments,
+                                level
+                            ));
+                        }
+                    } else if (entry.TheoremDefNode) {
+                        // Process theorem/axiom/lemma definitions
+                        const theoremNode = entry.TheoremDefNode;
+                        const name = theoremNode.uniquename;
+
+                        if (name && theoremNode.location) {
+                            const location = theoremNode.location;
+                            const line = parseInt(location.line?.begin || '0') - 1;
+                            const col = parseInt(location.column?.begin || '0') - 1;
+                            const endLine = parseInt(location.line?.end || '0') - 1;
+                            const endCol = parseInt(location.column?.end || '0') - 1;
+                            symbols.push(new TlaSymbolInformation(
+                                name,
+                                vscode.SymbolKind.Boolean,
+                                theoremNode.location.filename,
+                                new vscode.Location(
+                                    documentUri,
+                                    new vscode.Range(line, col, endLine, endCol)
+                                )
+                            ));
+                        }
+                    } else if (entry.AssumeDef) {
+                        // Process assume definitions
+                        const assumeNode = entry.AssumeDef;
+                        const name = assumeNode.uniquename;
+
+                        if (name && assumeNode.location) {
+                            const location = assumeNode.location;
+                            const line = parseInt(location.line?.begin || '0') - 1;
+                            const col = parseInt(location.column?.begin || '0') - 1;
+                            const endLine = parseInt(location.line?.end || '0') - 1;
+                            const endCol = parseInt(location.column?.end || '0') - 1;
+                            symbols.push(new TlaSymbolInformation(
+                                name,
+                                vscode.SymbolKind.Constructor,
+                                assumeNode.location.filename,
+                                new vscode.Location(
+                                    documentUri,
+                                    new vscode.Range(line, col, endLine, endCol)
+                                )
+                            ));
+                        }
+                    } else if (entry.OpDeclNode) {
+                        // Process variable/constant declarations
+                        const declNode = entry.OpDeclNode;
+                        const name = declNode.uniquename;
+
+                        if (name && declNode.location) {
+                            const location = declNode.location;
+                            const line = parseInt(location.line?.begin || '0') - 1;
+                            const col = parseInt(location.column?.begin || '0') - 1;
+                            const endLine = parseInt(location.line?.end || '0') - 1;
+                            const endCol = parseInt(location.column?.end || '0') - 1;
+                            const preComments = declNode['pre-comments'] || undefined;
+                            const level = parseInt(declNode.level); // Parse level from declaration
+
+                            symbols.push(new TlaSymbolInformation(
+                                name,
+                                this.determineSymbolKind(level, parseInt(declNode.arity)),
+                                declNode.location.filename,
+                                new vscode.Location(
+                                    documentUri,
+                                    new vscode.Range(line, col, endLine, endCol)
+                                ),
+                                preComments,
+                                level
+                            ));
+                        }
+                    }
+                }
+            }
+            return symbols;
+        } catch (error: unknown) {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            sanyOutChannel.appendLine(`Error parsing XML: ${errorMessage}`);
+            return [];
+        }
+    }
+
+    /**
+     * Determine the appropriate vscode symbol kind based on operator properties
+     */
+    private determineSymbolKind(level: number, arity: number): vscode.SymbolKind {
+        if (level === 0) {
+            if (arity === 0) {
+                return vscode.SymbolKind.Constant;
+            } else {
+                return vscode.SymbolKind.Operator;
+            }
+        } else if (level === 1) {
+            if (arity === 0) {
+                return vscode.SymbolKind.Variable;
+            } else {
+                return vscode.SymbolKind.Method;
+            }
+        } else if (level === 2) {
+            if (arity === 0) {
+                return vscode.SymbolKind.Event;
+            } else {
+                return vscode.SymbolKind.Function;
+            }
+        } else if (level === 3) {
+            return vscode.SymbolKind.Property;
+        }
+        // Default
+        return vscode.SymbolKind.Field;
+    }
+
+    /**
+     * Merges symbols from regex-based parsing with symbols from XML-based parsing.
+     * When duplicates exist (by name and container), the XML symbols take precedence.
+     */
+    private merge(
+        regexSymbols: vscode.SymbolInformation[],
+        xmlSymbols: vscode.SymbolInformation[]
+    ): vscode.SymbolInformation[] {
+        // Create a map of symbols by their unique key (name + containerName)
+        const symbolMap = new Map<string, vscode.SymbolInformation>();
+
+        // Add all regex-based symbols to the map
+        for (const symbol of regexSymbols) {
+            const key = `${symbol.name}:${symbol.containerName}`;
+            symbolMap.set(key, symbol);
+        }
+
+        // Add/override with XML-based symbols
+        for (const symbol of xmlSymbols) {
+            const key = `${symbol.name}:${symbol.containerName}`;
+            symbolMap.set(key, symbol);
+        }
+
+        // Convert the map back to an array
+        return Array.from(symbolMap.values());
     }
 
     tryExtractSymbol(
@@ -306,7 +746,11 @@ export class TlaDocumentSymbolsProvider implements vscode.DocumentSymbolProvider
                 charIdx += COMMA_LEN;
                 continue;
             }
-            if (rest !== '' && !isCommentStart(rest)) {
+
+            // Given a constant operator like Foo(_, _, ...), match the parentheses and everything inside of it
+            const isConstantOperator = /^(\(((\s*_\s*,|\s*_\s*)\s*)+\))$/.test(rest);
+
+            if (rest !== '' && !isCommentStart(rest) && !isConstantOperator) {
                 module.simpleListSymbolKind = undefined;
                 return false;
             }
@@ -317,7 +761,11 @@ export class TlaDocumentSymbolsProvider implements vscode.DocumentSymbolProvider
                 new vscode.Location(docUri, new vscode.Position(lineNum, charIdx))
             ));
             charIdx += name.length + spaces.length + COMMA_LEN;
-            if (rest !== '') {
+            if (isConstantOperator) {
+                // Skip '(...)' in constant operators e.g. Foo(_, _)
+                charIdx += rest.length;
+            }
+            if (rest !== '' && !isConstantOperator) {
                 module.simpleListSymbolKind = undefined;
                 break;      // There were no comma after the name
             }
@@ -371,7 +819,8 @@ export class TlaDocumentSymbolsProvider implements vscode.DocumentSymbolProvider
         if (matches) {
             return SpecialSymbol.PlusCalEnd;
         }
-        return line.text === '\\* BEGIN TRANSLATION' ? SpecialSymbol.PlusCalEnd : undefined;
+        return line.text.trimEnd().startsWith('\\* BEGIN TRANSLATION')
+            ? SpecialSymbol.PlusCalEnd : undefined;
     }
 }
 

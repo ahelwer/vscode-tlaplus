@@ -1,22 +1,60 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [ master ]
+  pull_request:
 
 jobs:
   build:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [macOS-latest, ubuntu-20.04, windows-latest]
+        os: [macOS-latest, ubuntu-latest, windows-latest]
     steps:
-    - uses: actions/checkout@v1
-    - uses: actions/setup-node@v1
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
-        node-version: '18.19'
+        node-version: '22'
+    - name: Get (latest) TLC
+      shell: bash
+      run: curl -sL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o tools/tla2tools.jar
+    - name: Get (latest) CommunityModules
+      shell: bash
+      run: curl -sL https://github.com/tlaplus/CommunityModules/releases/latest/download/CommunityModules-deps.jar -o tools/CommunityModules-deps.jar
     - name: Install dependencies
       run: |
-        npm install
-        npm install -g vsce
+        npm ci
+        npm install -g @vscode/vsce 
+    - name: Install LaTeX (Ubuntu)
+      if: matrix.os == 'ubuntu-latest'
+      run: |
+        if ! command -v pdflatex >/dev/null 2>&1; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends texlive-latex-base
+        fi
+        pdflatex --version
+    - name: Install LaTeX (macOS)
+      if: matrix.os == 'macOS-latest'
+      run: |
+        if ! command -v pdflatex >/dev/null 2>&1; then
+          brew install --cask basictex
+          echo "/Library/TeX/texbin" >> "$GITHUB_PATH"
+        fi
+        /Library/TeX/texbin/pdflatex --version || pdflatex --version
+    - name: Install LaTeX (Windows)
+      if: matrix.os == 'windows-latest'
+      shell: pwsh
+      run: |
+        # choco install miktex hits flaky CTAN mirrors; retry a few times.
+        $bin = 'C:\Program Files\MiKTeX\miktex\bin\x64'
+        for ($i = 1; $i -le 5; $i++) {
+          try { choco install miktex --yes --no-progress } catch {}
+          if (Test-Path "$bin\pdflatex.exe") { break }
+          Start-Sleep -Seconds ($i * 10)
+        }
+        Add-Content $env:GITHUB_PATH $bin
+        & "$bin\pdflatex.exe" --version
     - name: Build
       run: |
         npm run vscode:prepublish
@@ -24,14 +62,34 @@ jobs:
     - name: Check
       run: npm run lint
     - name: Test Non-Linux
-      if: matrix.os != 'ubuntu-20.04'
+      if: matrix.os != 'ubuntu-latest'
       run: npm test --silent
     - name: Test Linux
-      if: matrix.os == 'ubuntu-20.04'
+      if: matrix.os == 'ubuntu-latest'
       run: xvfb-run --auto-servernum npm test --silent
+    - name: Install Playwright browsers
+      if: matrix.os == 'ubuntu-latest'
+      run: npm run prepare:playwright
+    - name: Playwright regression tests
+      if: matrix.os == 'ubuntu-latest'
+      run: |
+        npm run compile
+        node scripts/playwright-generate-check-result.js
+        npm run test:playwright
+    - name: Upload Playwright snapshots
+      if: ${{ matrix.os == 'ubuntu-latest' && failure() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: playwright-snapshots
+        path: test-results
+    - name: Test TLA+ Grammar
+      run: npm run test:tlaplus-grammar
+    - name: Rename artifact
+      if: matrix.os == 'ubuntu-latest'
+      run: mv vscode-ide-*.vsix vscode-tlaplus-$(git log -1 --format=%cd --date="format:%Y.%-m.%-d%H%M").vsix
     - name: Upload artifact
-      if: matrix.os == 'ubuntu-20.04'
-      uses: actions/upload-artifact@v2
+      if: matrix.os == 'ubuntu-latest'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: vscode-tlaplus-ci.vsix
         path: ${{ github.workspace }}/vscode-tlaplus-*.vsix

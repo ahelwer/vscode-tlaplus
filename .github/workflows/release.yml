@@ -1,22 +1,61 @@
 name: Release
 
-on: workflow_dispatch
+on:
+  push:
+    branches:
+      - 'master'
+  repository_dispatch:
+  workflow_dispatch:
 
 jobs:
+  checksecret:
+    name: check if VSCODE_MARKETPLACE_TLAPLUS_TOKEN is set in github secrets
+    runs-on: ubuntu-latest
+    outputs:
+      is_MY_SECRET_set: ${{ steps.checksecret_job.outputs.is_MY_SECRET_set }}
+    steps:
+      - name: Check secret present
+        id: checksecret_job
+        env:
+            MY_SECRET: ${{ secrets.VSCODE_MARKETPLACE_TLAPLUS_TOKEN }}
+        run: |
+            echo "is_MY_SECRET_set: ${{ env.MY_SECRET != '' }}"
+            echo "::set-output name=is_MY_SECRET_set::${{ env.MY_SECRET != '' }}"
+  
   build:
+    ## Do not run this action without the marketplace token present,
+    ## e.g., in a fork of this repo.
+    needs: [checksecret]
+    if: needs.checksecret.outputs.is_MY_SECRET_set == 'true'
     runs-on: macOS-latest
     steps:
-    - uses: actions/checkout@v1
-    - uses: actions/setup-node@v1
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
-        node-version: '18.19'
+        node-version: '22.14.0'
+    - name: Get (latest) TLC
+      run: wget https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -O tools/tla2tools.jar
+    - name: Get (latest) CommunityModules
+      run: wget https://github.com/tlaplus/CommunityModules/releases/latest/download/CommunityModules-deps.jar -O tools/CommunityModules-deps.jar
+    - name: Prepare Release
+      run: |
+        ## Create a git commit to use its date as the extension's version number below.
+        git add tools/*.jar -f
+        git commit -m "Latest CommunityModules and TLA+ tools"
     - name: Get current version
       id: version
-      run: echo "::set-output name=version::$(jq -r .version package.json)"
+      run: echo "::set-output name=version::$(git log -1 --format=%cd --date="format:%Y.%-m.%-d%H%M")"
     - name: Install dependencies
       run: |
-        npm install
+        npm ci
         npm install -g vsce
+    - name: Install LaTeX
+      run: |
+        if ! command -v pdflatex >/dev/null 2>&1; then
+          brew install --cask basictex
+          echo "/Library/TeX/texbin" >> "$GITHUB_PATH"
+        fi
+        /Library/TeX/texbin/pdflatex --version || pdflatex --version
     - name: Build
       run: |
         npm run vscode:prepublish
@@ -25,27 +64,23 @@ jobs:
       run: |
         npm run lint
         npm test --silent
+        npm run test:tlaplus-grammar
     - name: Publish to Marketplace
-      run: vsce publish --pat "${{ secrets.VSCODE_MARKETPLACE_TOKEN }}"
+      continue-on-error: true
+      run: |
+        vsce publish $(git log -1 --format=%cd --date="format:%Y.%-m.%-d%H%M") --pat "${{ secrets.VSCODE_MARKETPLACE_TLAPLUS_TOKEN }}"
+        mv vscode-ide-1.7.0.vsix vscode-tlaplus-$(git log -1 --format=%cd --date="format:%Y.%-m.%-d%H%M").vsix
+        ls -lah
+    - name: Upload the file as an artifact
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+          name: vscode-tlaplus-release-1.7.0.vsix
+          path: |
+            *.vsix
     - name: Publish to Open VSX
-      run: npx ovsx publish "vscode-tlaplus-${{ steps.version.outputs.version }}.vsix" -p "${{ secrets.OPEN_VSX_TOKEN }}"
-    - name: Create Release
-      id: create_release
-      uses: actions/create-release@v1
-      env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: v${{ steps.version.outputs.version }}
-        release_name: v${{ steps.version.outputs.version }}
-        draft: false
-        prerelease: false
-    - name: Upload Release Asset
-      id: upload-release-asset 
-      uses: actions/upload-release-asset@v1.0.1
-      env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: vscode-tlaplus-${{ steps.version.outputs.version }}.vsix
-        asset_name: vscode-tlaplus-${{ steps.version.outputs.version }}.vsix
-        asset_content_type: application/zip
+      continue-on-error: true
+      run: |
+        npm install --global ovsx
+        git log -1 --format=%cd --date="format:%Y.%-m.%-d%H%M" | xargs -I {} jq '.version = "{}"' package.json > tmp.json && mv tmp.json package.json
+        npx ovsx publish -p "${{ secrets.OPEN_VSX_TOKEN_TLAPLUS }}"

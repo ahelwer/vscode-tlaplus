@@ -1,26 +1,29 @@
 import * as vscode from 'vscode';
-import * as path from 'path';
 import {
     CMD_CHECK_MODEL_RUN, CMD_CHECK_MODEL_STOP, CMD_CHECK_MODEL_DISPLAY, CMD_SHOW_TLC_OUTPUT,
     CMD_CHECK_MODEL_CUSTOM_RUN, checkModel, displayModelChecking, stopModelChecking,
-    showTlcOutput, checkModelCustom, CMD_CHECK_MODEL_RUN_AGAIN, runLastCheckAgain
+    showTlcOutput, checkModelCustom, CMD_CHECK_MODEL_RUN_AGAIN, runLastCheckAgain,
+    setCoverageProvider
 } from './commands/checkModel';
 import { CMD_RUN_REPL, launchRepl, REPLTerminalProfileProvider } from './commands/runRepl';
 import { TLAPLUS_DEBUG_LAUNCH_CHECKNDEBUG, TLAPLUS_DEBUG_LAUNCH_CUSTOMCHECKNDEBUG, TLAPLUS_DEBUG_LAUNCH_DEBUG,
-    TLAPLUS_DEBUG_LAUNCH_SMOKE,TLADebugAdapterServerDescriptorFactory, checkAndDebugSpec,
-    checkAndDebugSpecCustom, attachDebugger, smokeTestSpec
+    TLAPLUS_DEBUG_LAUNCH_SMOKE, TLAPLUS_DEBUG_GOTO_STATE, TLAPLUS_DEBUG_LOAD_TRACE, TLADebugAdapterServerDescriptorFactory,
+    TLADebugAdapterTrackerFactory, checkAndDebugSpec, checkAndDebugSpecCustom, attachDebugger, smokeTestSpec, gotoState,
+    debugCounterexample
 } from './debugger/debugging';
 import { CMD_EVALUATE_SELECTION, evaluateSelection, CMD_EVALUATE_EXPRESSION,
     evaluateExpression } from './commands/evaluateExpression';
 import { parseModule, CMD_PARSE_MODULE } from './commands/parseModule';
 import { visualizeTlcOutput, CMD_VISUALIZE_TLC_OUTPUT } from './commands/visualizeOutput';
+import { visualizeCoverage, CMD_VISUALIZE_COVERAGE } from './commands/visualizeCoverage';
 import { exportModuleToTex, exportModuleToPdf, CMD_EXPORT_TLA_TO_TEX,
     CMD_EXPORT_TLA_TO_PDF } from './commands/exportModule';
 import { TlaOnTypeFormattingEditProvider } from './formatters/tla';
 import { CfgOnTypeFormattingEditProvider } from './formatters/cfg';
+import { registerDocumentFormatter } from './formatters/tlaFormatter';
 import { TlaCodeActionProvider } from './actions';
 import { TlaDocumentSymbolsProvider } from './symbols/tlaSymbols';
-import { LANG_TLAPLUS, LANG_TLAPLUS_CFG, exists, readFile, writeFile } from './common';
+import { LANG_TLAPLUS, LANG_TLAPLUS_CFG } from './common';
 import { TlaCompletionItemProvider } from './completions/tlaCompletions';
 import { CfgCompletionItemProvider } from './completions/cfgCompletions';
 import { TlaDeclarationsProvider, TlaDefinitionsProvider } from './declarations/tlaDeclarations';
@@ -30,27 +33,72 @@ import { TlapsClient } from './tlaps';
 import { CurrentProofStepWebviewViewProvider } from './panels/currentProofStepWebviewViewProvider';
 import { moduleSearchPaths } from './paths';
 import { ModuleSearchPathsTreeDataProvider } from './panels/moduleSearchPathsTreeDataProvider';
+import { CheckModuleTool, ExploreModuleTool, SmokeModuleTool } from './lm/TLCTool';
+import { ParseModuleTool, SymbolProviderTool } from './lm/SANYTool';
+import { MCPServer } from './lm/MCPServer';
+import { TlcCoverageDecorationProvider } from './tlcCoverage';
+import { registerCoverageCommands } from './commands/toggleCoverage';
+import { acquireJarFileSystemProvider } from './JarFileSystemProvider';
 
 const TLAPLUS_FILE_SELECTOR: vscode.DocumentSelector = { scheme: 'file', language: LANG_TLAPLUS };
 const TLAPLUS_CFG_FILE_SELECTOR: vscode.DocumentSelector = { scheme: 'file', language: LANG_TLAPLUS_CFG };
-const CHANGELOG_URL = vscode.Uri.parse('https://github.com/alygin/vscode-tlaplus/blob/master/CHANGELOG.md#change-log');
 
 const tlaDocInfos = new TlaDocumentInfos();
 
 // Holds all the error messages
 let diagnostic: vscode.DiagnosticCollection;
 
+// Export function to access the diagnostic collection
+export function getDiagnostic(): vscode.DiagnosticCollection {
+    return diagnostic;
+}
+
 let tlapsClient: TlapsClient | undefined;
 
 /**
  * Extension entry point.
  */
-export function activate(context: vscode.ExtensionContext): void {
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
     moduleSearchPaths.setup(context);
+
+    const jarProviderHandle = acquireJarFileSystemProvider();
+    context.subscriptions.push(
+        jarProviderHandle,
+        vscode.workspace.onDidOpenTextDocument((document) => {
+            if (document.uri.scheme === 'jarfile' && document.languageId !== LANG_TLAPLUS) {
+                void vscode.languages.setTextDocumentLanguage(document, LANG_TLAPLUS);
+            }
+        })
+    );
 
     const currentProofStepWebviewViewProvider = new CurrentProofStepWebviewViewProvider(context.extensionUri);
     diagnostic = vscode.languages.createDiagnosticCollection(LANG_TLAPLUS);
     context.subscriptions.push(
+        vscode.workspace.onDidDeleteFiles((event) => {
+            event.files.forEach((uri) => {
+                // Clear diagnostics for deleted TLA+ files
+                // Note: We can't check languageId for deleted files, so we use file extension
+                if (uri.fsPath.endsWith('.tla')) {
+                    diagnostic.delete(uri);
+                }
+            });
+        }),
+        vscode.workspace.onDidRenameFiles((event) => {
+            event.files.forEach((rename) => {
+                // Clear diagnostics for the old file path when TLA+ files are renamed
+                // Note: We can't check languageId for the old URI, so we use file extension
+                if (rename.oldUri.fsPath.endsWith('.tla')) {
+                    diagnostic.delete(rename.oldUri);
+                }
+            });
+        }),
+        vscode.workspace.onDidSaveTextDocument((document) => {
+            // Clear diagnostics if the document is empty after being saved.
+            if (document.getText().trim() === '' &&
+                document.languageId === LANG_TLAPLUS) {
+                diagnostic.delete(document.uri);
+            }
+        }),
         vscode.commands.registerCommand(
             CMD_PARSE_MODULE,
             () => parseModule(diagnostic)),
@@ -82,6 +130,9 @@ export function activate(context: vscode.ExtensionContext): void {
             CMD_VISUALIZE_TLC_OUTPUT,
             () => visualizeTlcOutput(context)),
         vscode.commands.registerCommand(
+            CMD_VISUALIZE_COVERAGE,
+            (uri: vscode.Uri) => visualizeCoverage(uri, context)),
+        vscode.commands.registerCommand(
             CMD_EVALUATE_SELECTION,
             () => evaluateSelection(diagnostic, context)),
         vscode.commands.registerCommand(
@@ -100,6 +151,9 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.debug.registerDebugAdapterDescriptorFactory(
             LANG_TLAPLUS,
             new TLADebugAdapterServerDescriptorFactory()),
+        vscode.debug.registerDebugAdapterTrackerFactory(
+            LANG_TLAPLUS,
+            new TLADebugAdapterTrackerFactory()),
         vscode.languages.registerOnTypeFormattingEditProvider(
             TLAPLUS_FILE_SELECTOR,
             new TlaOnTypeFormattingEditProvider(),
@@ -114,7 +168,8 @@ export function activate(context: vscode.ExtensionContext): void {
             { label: 'TLA+' }),
         vscode.languages.registerCompletionItemProvider(
             TLAPLUS_FILE_SELECTOR,
-            new TlaCompletionItemProvider(tlaDocInfos)),
+            new TlaCompletionItemProvider(tlaDocInfos),
+            ...TlaCompletionItemProvider.TRIGGER_CHARS),
         vscode.languages.registerCompletionItemProvider(
             TLAPLUS_CFG_FILE_SELECTOR,
             new CfgCompletionItemProvider()),
@@ -142,6 +197,14 @@ export function activate(context: vscode.ExtensionContext): void {
             TLAPLUS_DEBUG_LAUNCH_DEBUG,
             (uri) => attachDebugger()
         ),
+        vscode.commands.registerCommand(
+            TLAPLUS_DEBUG_GOTO_STATE,
+            (debugContext) => gotoState(debugContext)
+        ),
+        vscode.commands.registerCommand(
+            TLAPLUS_DEBUG_LOAD_TRACE,
+            (tlaFilePath) => debugCounterexample(tlaFilePath, diagnostic, context)
+        ),
         vscode.languages.registerEvaluatableExpressionProvider(
             TLAPLUS_FILE_SELECTOR, {
             // https://github.com/microsoft/vscode/issues/89084
@@ -150,7 +213,7 @@ export function activate(context: vscode.ExtensionContext): void {
             // 393ee2b2443e270bacd9f11fa219c39a88fc987d/src/extension.ts#L63-L84
             // Also see wordPattern in tlaplus-lang-config.json that drops "@"
             // and "'" compared to VSCode's standard wordPattern.
-            // https://github.com/alygin/vscode-tlaplus/issues/200
+            // https://github.com/tlaplus/vscode-tlaplus/issues/200
                 provideEvaluatableExpression(document: vscode.TextDocument, position: vscode.Position):
                     vscode.ProviderResult<vscode.EvaluatableExpression> {
                     const wordRange = document.getWordRangeAtPosition(position);
@@ -175,16 +238,52 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.registerTreeDataProvider(
             ModuleSearchPathsTreeDataProvider.viewType,
             new ModuleSearchPathsTreeDataProvider(context)
+        ),
+        vscode.lm.registerTool(
+            'chat-tools-tlaplus_sany_parse',
+            new ParseModuleTool()
+        ),
+        vscode.lm.registerTool(
+            'chat-tools-tlaplus_sany_symbol',
+            new SymbolProviderTool()
+        ),
+        vscode.lm.registerTool(
+            'chat-tools-tlaplus_tlc_smoke',
+            new SmokeModuleTool()
+        ),
+        vscode.lm.registerTool(
+            'chat-tools-tlaplus_tlc_explore',
+            new ExploreModuleTool()
+        ),
+        vscode.lm.registerTool(
+            'chat-tools-tlaplus_tlc_check',
+            new CheckModuleTool()
         )
     );
-    tlapsClient = new TlapsClient(context, details => {
-        currentProofStepWebviewViewProvider.showProofStepDetails(details);
-    });
+    tlapsClient = new TlapsClient(
+        context,
+        details => currentProofStepWebviewViewProvider.showProofStepDetails(details),
+        configChanged => currentProofStepWebviewViewProvider.considerConfigChanged(configChanged)
+    );
+
+    // Initialize coverage provider
+    const coverageProvider = new TlcCoverageDecorationProvider(context);
+    context.subscriptions.push(coverageProvider);
+    setCoverageProvider(coverageProvider);
+
+    // Register coverage commands
+    registerCoverageCommands(context, coverageProvider);
+
+    const mcpPort = vscode.workspace.getConfiguration().get<number>('tlaplus.mcp.port');
+    if (typeof mcpPort === 'number' && (mcpPort >= 1024 && mcpPort <= 65535 || mcpPort === 0)) {
+        const tlaMcpServer = new MCPServer(mcpPort);
+        context.subscriptions.push(tlaMcpServer);
+    }
     syncTlcStatisticsSetting()
         .catch((err) => console.error(err))
         .then(() => listenTlcStatConfigurationChanges(context.subscriptions));
-    showChangeLog(context.extensionPath)
-        .catch((err) => console.error(err));
+        
+    registerDocumentFormatter(context);
 }
 
 export function deactivate() {
@@ -192,32 +291,4 @@ export function deactivate() {
         tlapsClient.deactivate();
     }
     tlapsClient = undefined;
-}
-
-async function showChangeLog(extPath: string) {
-    const pkgData = await readFile(`${extPath}${path.sep}package.json`);
-    const curVersion = JSON.parse(pkgData).version;
-    const prevFilePath = `${extPath}${path.sep}version`;
-    let prevVersion;
-    if (await exists(prevFilePath)) {
-        prevVersion = await readFile(prevFilePath);
-    }
-    if (getMajorMinor(curVersion) === getMajorMinor(prevVersion)) {
-        return;
-    }
-    await writeFile(prevFilePath, curVersion);
-    const showOpt = 'Show changelog';
-    const dismissOpt = 'Dismiss';
-    const opt = await vscode.window.showInformationMessage('TLA+ extension has been updated.', showOpt, dismissOpt);
-    if (opt === showOpt) {
-        vscode.commands.executeCommand('vscode.open', CHANGELOG_URL);
-    }
-}
-
-function getMajorMinor(version: string | undefined): string | undefined {
-    if (!version || version === '') {
-        return undefined;
-    }
-    const matches = /^(\d+.\d+)/g.exec(version);
-    return matches ? matches[1] : undefined;
 }

@@ -206,6 +206,7 @@ class ModelCheckResultBuilder {
     private workersCount = 0;
     private firstStatTime: moment.Moment | undefined;
     private fingerprintCollisionProbability: string | undefined;
+    private traceFilePathFromOutput: string | undefined;
 
     constructor(
         private readonly source: ModelCheckResultSource,
@@ -256,6 +257,10 @@ class ModelCheckResultBuilder {
     }
 
     build(): ModelCheckResult {
+        // Use the trace file path that TLC reported in its output (most reliable)
+        // This will only be set if TLC actually wrote a trace file in this run
+        const traceFilePath = this.traceFilePathFromOutput;
+
         return new ModelCheckResult(
             this.source,
             this.specFiles,
@@ -273,7 +278,8 @@ class ModelCheckResultBuilder {
             this.duration,
             this.workersCount,
             this.fingerprintCollisionProbability,
-            this.outputLines
+            this.outputLines,
+            traceFilePath
         );
     }
 
@@ -347,6 +353,7 @@ class ModelCheckResultBuilder {
                 this.workersCount -= 1;
                 break;
             case msg.TLC_PROGRESS_STATS:
+            case msg.TLC_PROGRESS_SIMU:
                 this.parseProgressStats(message.lines);
                 this.status = CheckStatus.SuccessorStatesComputing;
                 break;
@@ -396,7 +403,7 @@ class ModelCheckResultBuilder {
         }
         const code = parseInt(matches[2]);
         let forcedType;
-        if (matches[3] !== '') {
+        if (matches[3]) {
             const severity = parseInt(matches[3].substring(1));
             if (severity === SEVERITY_ERROR || severity === SEVERITY_TLC_BUG) {
                 forcedType = TlcCodeType.Error;
@@ -638,7 +645,7 @@ class ModelCheckResultBuilder {
         for (let i = 1; i < lines.length; i++) {
             const line = lines[i];
             // Tolerate/ignore ASNI escape sequences around the conjunct symbol.
-            const matches = /^(?:\u001b\[[0-9;]*m)*(?:\/\\(?:\u001b\[[0-9;]*m)* )?(\w+) = (.+)$/g.exec(line);
+            const matches = /^(?:\u001b\[[0-9;]*m)*(?:\/\\(?:\u001b\[[0-9;]*m)* )?([\w.[\]]+) = (.+)$/g.exec(line);
             if (matches) {
                 const name = matches[1];
                 const valueLines = [matches[2]];
@@ -690,6 +697,14 @@ class ModelCheckResultBuilder {
             prevLine.increment();
         } else {
             this.outputLines.push(new OutputLine(line));
+        }
+
+        // Parse trace file path from TLC output
+        // TLC outputs messages like: "CounterExample written: /path/to/trace.tlc"
+        // The message may be wrapped in quotes
+        const traceMatch = /^"?(?:CounterExample|Counterexample)\s+written:\s*(.+\.tlc)"?\s*$/i.exec(line);
+        if (traceMatch && traceMatch[1]) {
+            this.traceFilePathFromOutput = traceMatch[1].trim();
         }
     }
 
