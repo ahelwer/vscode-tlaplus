@@ -556,6 +556,149 @@ suite('SANY Output Parser Test Suite', () => {
             ]));
     });
 
+    // The following tests cover the PR #1215 warning format, where each warning is rendered as
+    //   location.toString() + "\n\n" + getMessage()
+    // and location.toString() for a module-level location is
+    //   "line N, col C to line N, col C of module X"
+    // This replaces the earlier "In module X" prefix pattern.
+    // moduleLocation(name) in SANY produces line 1, col 1, so range(0, 0, 0, 1) after parsing.
+
+    test('Captures PlusCal divergence warning in PR #1215 location-line format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `The PlusCal algorithm in module ${ROOT_NAME} has changed since its last translation.`,
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        assertOutput(
+            stdout,
+            expectDiag(ROOT_PATH, [
+                diagWarning(
+                    range(0, 0, 0, 1),
+                    `The PlusCal algorithm in module ${ROOT_NAME} has changed since its last translation.`
+                )
+            ]));
+    });
+
+    test('Captures TLA+ divergence warning in PR #1215 location-line format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `The TLA+ translation in module ${ROOT_NAME} has changed since its last translation.`,
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        assertOutput(
+            stdout,
+            expectDiag(ROOT_PATH, [
+                diagWarning(
+                    range(0, 0, 0, 1),
+                    `The TLA+ translation in module ${ROOT_NAME} has changed since its last translation.`
+                )
+            ]));
+    });
+
+    test('Captures both divergence warning in PR #1215 location-line format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `Both the PlusCal algorithm and its TLA+ translation in module ${ROOT_NAME}`
+                + ' have changed since the last translation.',
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        assertOutput(
+            stdout,
+            expectDiag(ROOT_PATH, [
+                diagWarning(
+                    range(0, 0, 0, 1),
+                    `Both the PlusCal algorithm and its TLA+ translation in module ${ROOT_NAME}`
+                        + ' have changed since the last translation.'
+                )
+            ]));
+    });
+
+    test('Parses PR #1215 location-line multi-module warnings in a single block', () => {
+        // Documents current parser behavior when PR #1215 format uses a single Warnings
+        // block for multiple modules.  Unlike the "In module X" pattern, location lines
+        // ("line N, col C to line N, col C of module X") do NOT update curFilePath, so
+        // all warnings in the block are attributed to the last file seen in a "Parsing file"
+        // line (IMPORT_PATH here).  This means ROOT_PATH receives no diagnostics and
+        // IMPORT_PATH receives both warnings — a known parser limitation with this format.
+        const IMPORT_PATH = '/Users/alice/TLA/bar.tla';
+        const IMPORT_NAME = 'bar';
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            `Parsing file ${IMPORT_PATH}`,
+            `Warnings (2) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `Both the PlusCal algorithm and its TLA+ translation in module ${ROOT_NAME}`
+                + ' have changed since the last translation.',
+            `line 1, col 1 to line 1, col 1 of module ${IMPORT_NAME}`,
+            '',
+            `The TLA+ translation in module ${IMPORT_NAME} has changed since its last translation.`,
+            `Semantic processing of module ${IMPORT_NAME}`,
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        assertOutput(
+            stdout,
+            expectDiag(ROOT_PATH, []),
+            expectDiag(IMPORT_PATH, [
+                diagWarning(
+                    range(0, 0, 0, 1),
+                    `Both the PlusCal algorithm and its TLA+ translation in module ${ROOT_NAME}`
+                        + ' have changed since the last translation.'
+                ),
+                diagWarning(
+                    range(0, 0, 0, 1),
+                    `The TLA+ translation in module ${IMPORT_NAME} has changed since its last translation.`
+                )
+            ]));
+    });
+
+    test('Parses PR #1215 location-line warnings with interleaved per-file Warnings blocks', () => {
+        // Documents current parser behavior when PR #1215 SANY emits one Warnings block
+        // immediately after each file's Parsing line (interleaved format).  Because
+        // "Parsing file IMPORT_PATH" updates curFilePath before the root module's pending
+        // warning is flushed, the root module warning is also misattributed to IMPORT_PATH.
+        const IMPORT_PATH = '/Users/alice/TLA/bar.tla';
+        const IMPORT_NAME = 'bar';
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `Both the PlusCal algorithm and its TLA+ translation in module ${ROOT_NAME}`
+                + ' have changed since the last translation.',
+            `Parsing file ${IMPORT_PATH}`,
+            `Warnings (1) during syntax parsing of ${IMPORT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${IMPORT_NAME}`,
+            '',
+            `The TLA+ translation in module ${IMPORT_NAME} has changed since its last translation.`,
+            `Semantic processing of module ${IMPORT_NAME}`,
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        assertOutput(
+            stdout,
+            expectDiag(ROOT_PATH, []),
+            expectDiag(IMPORT_PATH, [
+                diagWarning(
+                    range(0, 0, 0, 1),
+                    `Both the PlusCal algorithm and its TLA+ translation in module ${ROOT_NAME}`
+                        + ' have changed since the last translation.'
+                ),
+                diagWarning(
+                    range(0, 0, 0, 1),
+                    `The TLA+ translation in module ${IMPORT_NAME} has changed since its last translation.`
+                )
+            ]));
+    });
+
     test('getDivergenceType returns pcal for PlusCal-only divergence', () => {
         const stdout = [
             `Parsing file ${ROOT_PATH}`,
@@ -620,6 +763,46 @@ suite('SANY Output Parser Test Suite', () => {
         ].join('\n');
         const sanyData = assertOutputAndReturnData(stdout);
         assert.strictEqual(getDivergenceType(sanyData).get(ROOT_NAME), 'tla');
+    });
+
+    test('getDivergenceType returns pcal for PR #1215 location-line format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `The PlusCal algorithm in module ${ROOT_NAME} has changed since its last translation.`,
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        const sanyData = assertOutputAndReturnData(stdout);
+        assert.strictEqual(getDivergenceType(sanyData).get(ROOT_NAME), 'pcal');
+    });
+
+    test('getDivergenceType returns tla for PR #1215 location-line format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `The TLA+ translation in module ${ROOT_NAME} has changed since its last translation.`,
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        const sanyData = assertOutputAndReturnData(stdout);
+        assert.strictEqual(getDivergenceType(sanyData).get(ROOT_NAME), 'tla');
+    });
+
+    test('getDivergenceType returns both for PR #1215 location-line format', () => {
+        const stdout = [
+            `Parsing file ${ROOT_PATH}`,
+            `Warnings (1) during syntax parsing of ${ROOT_PATH}:`,
+            `line 1, col 1 to line 1, col 1 of module ${ROOT_NAME}`,
+            '',
+            `Both the PlusCal algorithm and its TLA+ translation in module ${ROOT_NAME}`
+                + ' have changed since the last translation.',
+            `Semantic processing of module ${ROOT_NAME}`,
+        ].join('\n');
+        const sanyData = assertOutputAndReturnData(stdout);
+        assert.strictEqual(getDivergenceType(sanyData).get(ROOT_NAME), 'both');
     });
 
     test('getDivergenceType returns empty map when no warnings', () => {
